@@ -74,7 +74,7 @@ object WorkspaceArchive {
 
                 // Strip leading workspace/ or files/ if present in imported archive
                 val normalizedName = normalizeWorkspaceEntryPath(header.name)
-                if (normalizedName.isBlank()) {
+                if (normalizedName.isBlank() || normalizedName == ".") {
                     if (header.type != TarEntryType.FILE) {
                         input.skipFully(header.size)
                     }
@@ -362,7 +362,7 @@ object WorkspaceArchive {
             .filter { it.isNotBlank() }
             .joinToString("/")
         return TarHeader(
-            name = normalizeTarPath(fullName),
+            name = fullName.replace('\\', '/').trim().trimStart('/'),
             mode = header.octal(100, 8).toInt(),
             size = header.octal(124, 12),
             modTime = header.octal(136, 12),
@@ -467,11 +467,13 @@ object WorkspaceArchive {
 
     private fun normalizeWorkspaceEntryPath(rawPath: String): String {
         var p = rawPath.replace('\\', '/').trim().trimStart('/').removePrefix("./")
+        if (p == "." || p.isBlank()) return ""
         if (p.startsWith("workspace/")) {
             p = p.removePrefix("workspace/").trimStart('/')
         } else if (p.startsWith("files/")) {
             p = p.removePrefix("files/").trimStart('/')
         }
+        if (p == "." || p.isBlank()) return ""
         return p
     }
 

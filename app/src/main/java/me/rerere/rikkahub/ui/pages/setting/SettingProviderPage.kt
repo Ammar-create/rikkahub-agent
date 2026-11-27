@@ -777,18 +777,31 @@ private fun NineRouterCard(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    if (state.status == NineRouterStatus.ONLINE) {
-                        Tag(type = TagType.SUCCESS) {
-                            Text("ONLINE · :20128")
-                        }
-                        if (state.ramMb != null) {
-                            Tag(type = TagType.INFO) {
-                                Text("${state.ramMb} MB")
+                    when (state.status) {
+                        NineRouterStatus.ONLINE -> {
+                            Tag(type = TagType.SUCCESS) {
+                                Text("ONLINE · :20128")
+                            }
+                            if (state.ramMb != null) {
+                                Tag(type = TagType.INFO) {
+                                    Text("${state.ramMb} MB")
+                                }
                             }
                         }
-                    } else {
-                        Tag(type = TagType.WARNING) {
-                            Text("STOPPED")
+                        NineRouterStatus.STOPPED -> {
+                            Tag(type = TagType.WARNING) {
+                                Text("STOPPED")
+                            }
+                        }
+                        NineRouterStatus.NOT_INSTALLED -> {
+                            Tag(type = TagType.INFO) {
+                                Text("NOT INSTALLED")
+                            }
+                        }
+                        NineRouterStatus.NO_WORKSPACE -> {
+                            Tag(type = TagType.ERROR) {
+                                Text("WORKSPACE REQUIRED")
+                            }
                         }
                     }
                     if (state.hasUpdate) {

@@ -12,7 +12,9 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         ndk {
-            abiFilters += listOf("arm64-v8a", "x86_64")
+            // arm64-v8a only — see the single-architecture rule in AGENTS.md. This is the
+            // heaviest NDK module in the build, so dropping x86_64 is most of the saving.
+            abiFilters += listOf("arm64-v8a")
         }
 
         externalNativeBuild {

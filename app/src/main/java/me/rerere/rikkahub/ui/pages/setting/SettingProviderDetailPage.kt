@@ -271,7 +271,10 @@ private fun SettingProviderConfigPage(
     onDelete: () -> Unit
 ) {
     if (provider is ProviderSetting.NineRouter) {
-        SettingNineRouterPage()
+        NineRouterStationContent(
+            provider = provider,
+            onEditProvider = { updated -> onEdit(updated) },
+        )
         return
     }
     if (provider is ProviderSetting.Codex) {

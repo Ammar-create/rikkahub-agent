@@ -42,7 +42,7 @@ class NineRouterProvider(
 
     override suspend fun listModels(providerSetting: ProviderSetting.NineRouter): List<Model> {
         return runCatching {
-            nineRouterService.fetchModels(providerSetting.baseUrl)
+            nineRouterService.fetchModels(providerSetting.baseUrl, providerSetting.apiKey)
         }.getOrElse {
             // Fallback to OpenAI listModels if custom parser fails
             openAIProvider.listModels(toOpenAISetting(providerSetting))
@@ -50,7 +50,11 @@ class NineRouterProvider(
     }
 
     override suspend fun getBalance(providerSetting: ProviderSetting.NineRouter): String {
-        return "Local Gateway"
+        return if (nineRouterService.isOnline(providerSetting.baseUrl, providerSetting.apiKey)) {
+            "Online (:20128)"
+        } else {
+            "Offline"
+        }
     }
 
     override suspend fun generateText(

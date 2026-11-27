@@ -77,7 +77,7 @@ val DEFAULT_PROVIDERS = listOf(
         name = "9Router",
         baseUrl = "http://127.0.0.1:20128/v1",
         apiKey = "",
-        enabled = true,
+        enabled = false,
         builtIn = true,
         description = {
             Text("Local AI Gateway & Reverse Proxy on :20128. Multi-upstream routing, model virtualization and quota management.")

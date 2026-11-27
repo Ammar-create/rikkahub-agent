@@ -333,27 +333,29 @@ private fun ColumnScope.ModelList(
 
     LaunchedEffect(Unit) {
         val nineRouterProvider = providers.firstOrNull { nineRouterService.isNineRouter(it) }
-        if (nineRouterProvider != null && nineRouterService.isOnline()) {
-            runCatching {
-                val baseUrl = if (nineRouterProvider is ProviderSetting.NineRouter) {
-                    nineRouterProvider.baseUrl
-                } else {
-                    (nineRouterProvider as? ProviderSetting.OpenAI)?.baseUrl ?: NINEROUTER_BASE_URL
-                }
-                val remoteModels = nineRouterService.fetchModels(baseUrl)
-                if (remoteModels.isNotEmpty()) {
-                    settingsStore.update { currentSettings ->
-                        val updatedProviders = currentSettings.providers.map { p ->
-                            if (p.id == nineRouterProvider.id) {
-                                val existingMap = p.models.associateBy { it.modelId }
-                                val mergedModels = remoteModels.map { rm ->
-                                    val existing = existingMap[rm.modelId]
-                                    if (existing != null) rm.copy(id = existing.id) else rm
-                                }
-                                p.copyProvider(models = mergedModels)
-                            } else p
+        if (nineRouterProvider != null) {
+            val (baseUrl, apiKey) = when (nineRouterProvider) {
+                is ProviderSetting.NineRouter -> nineRouterProvider.baseUrl to nineRouterProvider.apiKey
+                is ProviderSetting.OpenAI -> nineRouterProvider.baseUrl to nineRouterProvider.apiKey
+                else -> NINEROUTER_BASE_URL to ""
+            }
+            if (nineRouterService.isOnline(baseUrl, apiKey)) {
+                runCatching {
+                    val remoteModels = nineRouterService.fetchModels(baseUrl, apiKey)
+                    if (remoteModels.isNotEmpty()) {
+                        settingsStore.update { currentSettings ->
+                            val updatedProviders = currentSettings.providers.map { p ->
+                                if (p.id == nineRouterProvider.id) {
+                                    val existingMap = p.models.associateBy { it.modelId }
+                                    val mergedModels = remoteModels.map { rm ->
+                                        val existing = existingMap[rm.modelId]
+                                        if (existing != null) rm.copy(id = existing.id) else rm
+                                    }
+                                    p.copyProvider(models = mergedModels)
+                                } else p
+                            }
+                            currentSettings.copy(providers = updatedProviders)
                         }
-                        currentSettings.copy(providers = updatedProviders)
                     }
                 }
             }

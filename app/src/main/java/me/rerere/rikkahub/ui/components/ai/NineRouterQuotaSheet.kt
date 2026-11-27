@@ -10,16 +10,19 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -32,36 +35,40 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
-import me.rerere.ai.provider.providers.ninerouter.NineRouterQuotaData
+import me.rerere.ai.provider.providers.ninerouter.NineRouterMultiQuotaSummary
 import me.rerere.ai.provider.providers.ninerouter.NineRouterService
+import me.rerere.ai.provider.providers.ninerouter.ProviderAccountQuota
 import me.rerere.hugeicons.HugeIcons
-import me.rerere.hugeicons.stroke.Brain02
-import me.rerere.hugeicons.stroke.Calendar03
-import me.rerere.hugeicons.stroke.CheckList
+import me.rerere.hugeicons.stroke.Alert01
+import me.rerere.hugeicons.stroke.AlertCircle
 import me.rerere.hugeicons.stroke.Refresh01
-import me.rerere.hugeicons.stroke.Sparkles
-import me.rerere.hugeicons.stroke.TimeQuarterPass
+import me.rerere.hugeicons.stroke.ServerStack01
+import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.ui.components.ui.Tag
 import me.rerere.rikkahub.ui.components.ui.TagType
+import me.rerere.rikkahub.ui.context.LocalNavController
 import me.rerere.rikkahub.ui.theme.CustomColors
 import org.koin.compose.koinInject
+import java.util.Locale
 
 @Composable
 fun NineRouterQuotaSheet(
     onDismiss: () -> Unit,
-    service: NineRouterService = koinInject()
+    service: NineRouterService = koinInject(),
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val coroutineScope = rememberCoroutineScope()
-    var quotaData by remember { mutableStateOf<NineRouterQuotaData?>(null) }
+    val navController = LocalNavController.current
+    var summary by remember { mutableStateOf<NineRouterMultiQuotaSummary?>(null) }
     var isLoading by remember { mutableStateOf(true) }
 
     fun loadData() {
         isLoading = true
         coroutineScope.launch {
-            quotaData = service.fetchQuotaData()
+            summary = service.fetchMultiQuota()
             isLoading = false
         }
     }
@@ -81,23 +88,23 @@ fun NineRouterQuotaSheet(
                 .padding(bottom = 32.dp)
                 .imePadding()
                 .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            // Header Row
+            val currentSummary = summary
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "9Router Quota HUD",
-                        style = MaterialTheme.typography.titleLarge
+                        text = "9Router Multi-Quota HUD",
+                        style = MaterialTheme.typography.titleLarge,
                     )
-                    quotaData?.accountEmail?.let { email ->
+                    if (currentSummary != null && !currentSummary.isDatabaseMissing && currentSummary.errorMessage == null) {
                         Text(
-                            text = "Antigravity · $email",
+                            text = "${currentSummary.activeConnections} active / ${currentSummary.totalConnections} connected",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
@@ -111,289 +118,291 @@ fun NineRouterQuotaSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(200.dp),
-                    contentAlignment = Alignment.Center
+                    contentAlignment = Alignment.Center,
                 ) {
                     CircularProgressIndicator(modifier = Modifier.size(36.dp))
                 }
-            } else {
-                val data = quotaData ?: NineRouterQuotaData()
-
-                // Tier 1: 5-Hour Window
+            } else if (currentSummary == null || currentSummary.errorMessage != null || currentSummary.isDatabaseMissing) {
+                val msg = currentSummary?.errorMessage
+                    ?: "Unable to load 9Router quota data."
                 Card(
                     colors = CardDefaults.cardColors(
-                        containerColor = CustomColors.listItemColors.containerColor
+                        containerColor = CustomColors.listItemColors.containerColor,
                     ),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(
                         modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth()
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Icon(
-                                HugeIcons.TimeQuarterPass,
+                                HugeIcons.AlertCircle,
                                 contentDescription = null,
-                                modifier = Modifier.size(20.dp),
-                                tint = MaterialTheme.colorScheme.primary
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(22.dp),
                             )
-                            Spacer(modifier = Modifier.size(8.dp))
                             Text(
-                                text = "5-Hour Window",
-                                style = MaterialTheme.typography.titleMedium,
-                                modifier = Modifier.weight(1f)
+                                text = msg,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
                             )
-                            Tag(type = TagType.INFO) {
-                                Text(data.fiveHourResetCountdown)
-                            }
                         }
-
-                        LinearProgressIndicator(
-                            progress = { data.fiveHourRemainingPercent / 100f },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(8.dp),
-                        )
-
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text(
-                                text = "Remaining: ${data.fiveHourRemainingPercent}%",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                text = data.fiveHourResetCountdown,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontFamily = FontFamily.Monospace,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
-                }
-
-                // Tier 2: Weekly Allowance
-                Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = CustomColors.listItemColors.containerColor
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(
-                                HugeIcons.Calendar03,
-                                contentDescription = null,
-                                modifier = Modifier.size(20.dp),
-                                tint = MaterialTheme.colorScheme.secondary
-                            )
-                            Spacer(modifier = Modifier.size(8.dp))
-                            Text(
-                                text = "Weekly Allowance",
-                                style = MaterialTheme.typography.titleMedium,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Tag(type = TagType.SUCCESS) {
-                                Text("${data.weeklyHeadroomPercent}% Headroom")
-                            }
-                        }
-
-                        LinearProgressIndicator(
-                            progress = { data.weeklyHeadroomPercent / 100f },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(8.dp),
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "Headroom available",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                text = data.weeklyResetCycle,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-
-                // Tier 3: Gemini Dedicated Tier
-                Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = CustomColors.listItemColors.containerColor
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(
-                                HugeIcons.Sparkles,
-                                contentDescription = null,
-                                modifier = Modifier.size(20.dp),
-                                tint = MaterialTheme.colorScheme.tertiary
-                            )
-                            Spacer(modifier = Modifier.size(8.dp))
-                            Text(
-                                text = "Gemini Dedicated Tier",
-                                style = MaterialTheme.typography.titleMedium,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Tag(
-                                type = if (data.geminiStatus == "ACTIVE") TagType.SUCCESS else TagType.ERROR
+                            Button(
+                                onClick = {
+                                    onDismiss()
+                                    navController.navigate(Screen.SettingNineRouter)
+                                },
+                                modifier = Modifier.weight(1f),
                             ) {
-                                Text(data.geminiStatus)
+                                Icon(
+                                    HugeIcons.ServerStack01,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Command Station")
+                            }
+                            OutlinedButton(
+                                onClick = { loadData() },
+                            ) {
+                                Text("Retry")
                             }
                         }
-
+                    }
+                }
+            } else if (currentSummary.accounts.isEmpty()) {
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = CustomColors.listItemColors.containerColor,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
                         Text(
-                            text = "Requests in active window: ${data.geminiRequestsInWindow} / ${data.geminiMaxAllowed}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            text = "No providers connected in 9Router yet. Open the 9Router Web Dashboard to connect providers.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                    }
-                }
-
-                // Tier 4: Third-Party / Claude Tier
-                Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = CustomColors.listItemColors.containerColor
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(
-                                HugeIcons.Brain02,
-                                contentDescription = null,
-                                modifier = Modifier.size(20.dp),
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                            Spacer(modifier = Modifier.size(8.dp))
-                            Text(
-                                text = "Third-Party / Claude Tier",
-                                style = MaterialTheme.typography.titleMedium,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Tag(
-                                type = if (data.claudeStatus == "ACTIVE") TagType.SUCCESS else TagType.WARNING
-                            ) {
-                                Text(data.claudeRateLimit)
-                            }
-                        }
-
-                        LinearProgressIndicator(
-                            progress = { data.claudeBurstHeadroomPercent / 100f },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(8.dp),
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "Burst Headroom: ${data.claudeBurstHeadroomPercent}%",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                text = "Requests in window: ${data.claudeRequestsInWindow}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-
-                // Tier 5: Daily Request Cap
-                Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = CustomColors.listItemColors.containerColor
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(
-                                HugeIcons.CheckList,
-                                contentDescription = null,
-                                modifier = Modifier.size(20.dp),
-                                tint = MaterialTheme.colorScheme.secondary
-                            )
-                            Spacer(modifier = Modifier.size(8.dp))
-                            Text(
-                                text = "Daily Request Cap",
-                                style = MaterialTheme.typography.titleMedium,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Tag(type = TagType.INFO) {
-                                Text("${data.dailyRequestsRemaining} Remaining")
-                            }
-                        }
-
-                        LinearProgressIndicator(
-                            progress = {
-                                (data.dailyRequestsRemaining.toFloat() / data.dailyRequestsCap.coerceAtLeast(1))
-                                    .coerceIn(0f, 1f)
+                        Button(
+                            onClick = {
+                                onDismiss()
+                                navController.navigate(Screen.SettingNineRouter)
                             },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(8.dp),
-                        )
-
-                        Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text(
-                                text = "Used: ${data.dailyRequestsUsed} / ${data.dailyRequestsCap}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            Icon(
+                                HugeIcons.ServerStack01,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
                             )
-                            Text(
-                                text = "${data.dailyRequestsRemaining} left today",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Open 9Router Command Station")
                         }
                     }
+                }
+            } else {
+                // Overview Summary Row
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OverviewMetricCard(
+                        label = "5h Requests",
+                        value = currentSummary.totalRequests5h.toString(),
+                        modifier = Modifier.weight(1f),
+                    )
+                    OverviewMetricCard(
+                        label = "24h Requests",
+                        value = currentSummary.totalRequests24h.toString(),
+                        modifier = Modifier.weight(1f),
+                    )
+                    OverviewMetricCard(
+                        label = "24h Tokens",
+                        value = formatTokenCount(currentSummary.totalTokens24h),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+
+                // Per-Account Quota Cards
+                currentSummary.accounts.forEach { account ->
+                    AccountQuotaCard(account = account)
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun OverviewMetricCard(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+) {
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = CustomColors.listItemColors.containerColor,
+        ),
+        modifier = modifier,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleMedium,
+                fontFamily = FontFamily.Monospace,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AccountQuotaCard(account: ProviderAccountQuota) {
+    val statusTagType = when (account.status.uppercase()) {
+        "ACTIVE" -> TagType.SUCCESS
+        "RATE_LIMITED" -> TagType.WARNING
+        "LOCKED" -> TagType.ERROR
+        else -> TagType.DEFAULT
+    }
+
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = CustomColors.listItemColors.containerColor,
+        ),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Tag(type = TagType.INFO) {
+                    Text(account.provider.uppercase())
+                }
+                Text(
+                    text = account.displayName,
+                    style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Tag(type = statusTagType) {
+                    Text(account.status)
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                WindowMetricColumn(
+                    title = "5h Window",
+                    primary = "${account.requestsLast5h} reqs",
+                    secondary = account.fiveHourResetCountdown,
+                    modifier = Modifier.weight(1f),
+                )
+                WindowMetricColumn(
+                    title = "24h",
+                    primary = "${account.requestsLast24h} reqs",
+                    secondary = "${formatTokenCount(account.tokensLast24h)} tok",
+                    modifier = Modifier.weight(1f),
+                )
+                WindowMetricColumn(
+                    title = "7d",
+                    primary = "${account.requestsLast7d} reqs",
+                    secondary = "${formatTokenCount(account.tokensLast7d)} tok",
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            if (account.lockedModels.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        HugeIcons.Alert01,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = "Locked: ${account.lockedModels.joinToString(", ")}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WindowMetricColumn(
+    title: String,
+    primary: String,
+    secondary: String,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            text = primary,
+            style = MaterialTheme.typography.bodyMedium,
+            fontFamily = FontFamily.Monospace,
+        )
+        Text(
+            text = secondary,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+private fun formatTokenCount(tokens: Long): String {
+    return when {
+        tokens >= 1_000_000L -> String.format(Locale.US, "%.1fM", tokens / 1_000_000.0)
+        tokens >= 1_000L -> String.format(Locale.US, "%.1fK", tokens / 1_000.0)
+        else -> tokens.toString()
     }
 }

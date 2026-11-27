@@ -25,19 +25,24 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         ndk {
-            abiFilters += listOf("arm64-v8a", "x86_64")
+            // Single-architecture build: the target device is arm64-v8a (Lenovo Tab M9).
+            // Building x86_64 as well roughly doubles NDK compile time for no benefit, and
+            // the CI rule in AGENTS.md is one minified arm64-v8a release APK only.
+            abiFilters += listOf("arm64-v8a")
         }
     }
 
     splits {
         abi {
-            // AppBundle tasks usually contain "bundle" in their name
+            // AppBundle tasks usually contain "bundle" in their task name
             //noinspection WrongGradleMethod
             val isBuildingBundle = gradle.startParameter.taskNames.any { it.lowercase().contains("bundle") }
             isEnable = !isBuildingBundle
             reset()
-            include("arm64-v8a", "x86_64")
-            isUniversalApk = true
+            // arm64-v8a only. No universal APK: the phone/tablet fleet is arm64 and the
+            // AGENTS.md build rule is one arm64-v8a APK per release, nothing else.
+            include("arm64-v8a")
+            isUniversalApk = false
         }
     }
 

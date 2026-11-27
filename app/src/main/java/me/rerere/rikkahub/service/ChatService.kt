@@ -46,7 +46,10 @@ import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.ProviderManager
+import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
+import me.rerere.ai.provider.providers.ninerouter.NINEROUTER_BASE_URL
+import me.rerere.ai.provider.providers.ninerouter.NineRouterStatus
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
@@ -1531,14 +1534,29 @@ class ChatService(
 
         // Auto-Wake on Prompt Send for 9Router
         if (nineRouterService != null && nineRouterService.isNineRouter(resolvedProvider)) {
-            val isOnline = nineRouterService.isOnline()
-            if (!isOnline) {
-                val session = getOrCreateSession(conversationId)
-                session.processingStatus.value = "Waking up 9Router... (starting local gateway)"
-                try {
-                    nineRouterService.start()
-                } finally {
-                    session.processingStatus.value = null
+            val (baseUrl, apiKey) = when (resolvedProvider) {
+                is ProviderSetting.NineRouter -> resolvedProvider.baseUrl to resolvedProvider.apiKey
+                is ProviderSetting.OpenAI -> resolvedProvider.baseUrl to resolvedProvider.apiKey
+                else -> NINEROUTER_BASE_URL to ""
+            }
+            if (!nineRouterService.isOnline(baseUrl, apiKey)) {
+                when (nineRouterService.checkStatus(baseUrl, apiKey).status) {
+                    NineRouterStatus.STOPPED -> {
+                        val session = getOrCreateSession(conversationId)
+                        session.processingStatus.value = "Waking up 9Router..."
+                        try {
+                            nineRouterService.start(baseUrl).getOrThrow()
+                        } finally {
+                            session.processingStatus.value = null
+                        }
+                    }
+                    NineRouterStatus.NOT_INSTALLED,
+                    NineRouterStatus.NO_WORKSPACE -> {
+                        throw IllegalStateException(
+                            "[9Router: Gateway is not installed. Open Settings → Providers → 9Router Command Station to install it.]"
+                        )
+                    }
+                    NineRouterStatus.ONLINE -> Unit
                 }
             }
         }
