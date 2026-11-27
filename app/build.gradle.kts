@@ -24,12 +24,9 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        ndk {
-            // Single-architecture build: the target device is arm64-v8a (Lenovo Tab M9).
-            // Building x86_64 as well roughly doubles NDK compile time for no benefit, and
-            // the CI rule in AGENTS.md is one minified arm64-v8a release APK only.
-            abiFilters += listOf("arm64-v8a")
-        }
+        // ABI selection lives in the splits block below. AGP rejects the same ABI
+        // appearing in both ndk.abiFilters and splits.abi, so ndk.abiFilters stays empty
+        // here on purpose.
     }
 
     splits {
