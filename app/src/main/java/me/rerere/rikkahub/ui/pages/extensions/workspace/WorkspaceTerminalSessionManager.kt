@@ -299,8 +299,7 @@ class WorkspaceTerminalSessionManager internal constructor(
             "ctrl_d", "ctrl-d", "eof" -> ""
             "ctrl_z", "ctrl-z", "sigtstp" -> ""
             "ctrl_l", "ctrl-l" -> ""
-            "enter", "return" -> "
-"
+            "enter", "return" -> "\n"
             "tab" -> "	"
             "esc", "escape" -> ""
             "up" -> "[A"
@@ -312,8 +311,7 @@ class WorkspaceTerminalSessionManager internal constructor(
         val payload = buildString {
             if (!input.isNullOrEmpty()) {
                 append(input)
-                if (pressEnter) append("
-")
+                if (pressEnter) append("\n")
             }
             if (keySequence != null) {
                 append(keySequence)
@@ -342,8 +340,7 @@ class WorkspaceTerminalSessionManager internal constructor(
             }
             val cmd = initialCommand?.trim()?.takeIf { it.isNotEmpty() }
             if (cmd != null) {
-                val bytes = "$cmd
-".toByteArray()
+                val bytes = "$cmd\n".toByteArray()
                 newTab.session.write(bytes, 0, bytes.size)
             }
             newTab.toSummary(afterState.selectedTabId)

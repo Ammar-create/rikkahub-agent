@@ -845,8 +845,7 @@ private fun createTerminalReadTool(
                     put("session", snapshot.session.toJson())
                     put("total_lines", snapshot.totalLines)
                     put("truncated", snapshot.truncated)
-                    put("transcript", snapshot.lines.joinToString("
-"))
+                    put("transcript", snapshot.lines.joinToString("\n"))
                 }.toString()
             )
         )

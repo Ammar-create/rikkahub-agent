@@ -2066,7 +2066,7 @@ class ChatService(
                         }
                         if (bgStatus.stdout.length > 3_000 || bgStatus.stderr.length > 3_000 || bgStatus.droppedStdout > 0 || bgStatus.droppedStderr > 0) {
                             appendLine()
-                            append("Use workspace_background_status(id="${bgStatus.id}") for full captured output.")
+                            append("Use workspace_background_status(id=\"${bgStatus.id}\") for full captured output.")
                         }
                     }.trim()
                     sendMessage(
