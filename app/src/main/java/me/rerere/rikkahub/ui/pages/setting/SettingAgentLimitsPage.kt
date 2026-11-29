@@ -62,33 +62,39 @@ private val MAX_STEPS_PRESETS = listOf(32, 100, 250, 1000, 5000)
 @Composable
 fun SettingAgentLimitsPage() {
     val prefs: TermuxPreferences = koinInject()
-    val turnBudgetMs by prefs.turnBudgetFlow().collectAsStateWithLifecycle(
-        initialValue = TermuxDefaults.DEFAULT_TURN_BUDGET_MS,
+    // Collect with null initialValue so we never flash finite defaults before DataStore
+    // emits the real persisted value (which previously caused LimitNumberInput to compose
+    // on frame 0 and overwrite Unlimited back to finite defaults).
+    val turnBudgetMsState by prefs.turnBudgetFlow().collectAsStateWithLifecycle(
+        initialValue = null,
     )
-    val maxToolSteps by prefs.maxToolStepsFlow().collectAsStateWithLifecycle(
-        initialValue = TermuxDefaults.DEFAULT_MAX_TOOL_STEPS,
+    val maxToolStepsState by prefs.maxToolStepsFlow().collectAsStateWithLifecycle(
+        initialValue = null,
     )
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val scope = rememberCoroutineScope()
 
-    val isTurnBudgetUnlimited = turnBudgetMs <= TermuxDefaults.UNLIMITED_TURN_BUDGET_MS
-    val isMaxStepsUnlimited = maxToolSteps <= TermuxDefaults.UNLIMITED_MAX_TOOL_STEPS
+    val turnBudgetMs = turnBudgetMsState ?: TermuxDefaults.DEFAULT_TURN_BUDGET_MS
+    val maxToolSteps = maxToolStepsState ?: TermuxDefaults.DEFAULT_MAX_TOOL_STEPS
+    val isTurnBudgetLoaded = turnBudgetMsState != null
+    val isMaxStepsLoaded = maxToolStepsState != null
+
+    val isTurnBudgetUnlimited = isTurnBudgetLoaded && turnBudgetMs <= TermuxDefaults.UNLIMITED_TURN_BUDGET_MS
+    val isMaxStepsUnlimited = isMaxStepsLoaded && maxToolSteps <= TermuxDefaults.UNLIMITED_MAX_TOOL_STEPS
 
     var lastFiniteTurnBudgetMs by remember {
-        mutableLongStateOf(
-            if (turnBudgetMs > 0L) turnBudgetMs else TermuxDefaults.DEFAULT_TURN_BUDGET_MS
-        )
+        mutableLongStateOf(TermuxDefaults.DEFAULT_TURN_BUDGET_MS)
     }
     var lastFiniteMaxSteps by remember {
-        mutableStateOf(
-            if (maxToolSteps > 0) maxToolSteps else TermuxDefaults.DEFAULT_MAX_TOOL_STEPS
-        )
+        mutableStateOf(TermuxDefaults.DEFAULT_MAX_TOOL_STEPS)
     }
-    LaunchedEffect(turnBudgetMs) {
-        if (turnBudgetMs > 0L) lastFiniteTurnBudgetMs = turnBudgetMs
+    LaunchedEffect(turnBudgetMsState) {
+        val v = turnBudgetMsState
+        if (v != null && v > 0L) lastFiniteTurnBudgetMs = v
     }
-    LaunchedEffect(maxToolSteps) {
-        if (maxToolSteps > 0) lastFiniteMaxSteps = maxToolSteps
+    LaunchedEffect(maxToolStepsState) {
+        val v = maxToolStepsState
+        if (v != null && v > 0) lastFiniteMaxSteps = v
     }
 
     Scaffold(
@@ -119,6 +125,7 @@ fun SettingAgentLimitsPage() {
                         trailingContent = {
                             Switch(
                                 checked = isTurnBudgetUnlimited,
+                                enabled = isTurnBudgetLoaded,
                                 onCheckedChange = { unlimited ->
                                     scope.launch {
                                         if (unlimited) {
@@ -131,7 +138,7 @@ fun SettingAgentLimitsPage() {
                             )
                         },
                     )
-                    if (!isTurnBudgetUnlimited) {
+                    if (isTurnBudgetLoaded && !isTurnBudgetUnlimited) {
                         val currentMinutes = (turnBudgetMs / 60_000L).coerceAtLeast(1L)
                         item(
                             headlineContent = { Text(stringResource(R.string.setting_termux_turn_budget)) },
@@ -186,6 +193,7 @@ fun SettingAgentLimitsPage() {
                         trailingContent = {
                             Switch(
                                 checked = isMaxStepsUnlimited,
+                                enabled = isMaxStepsLoaded,
                                 onCheckedChange = { unlimited ->
                                     scope.launch {
                                         if (unlimited) {
@@ -198,7 +206,7 @@ fun SettingAgentLimitsPage() {
                             )
                         },
                     )
-                    if (!isMaxStepsUnlimited) {
+                    if (isMaxStepsLoaded && !isMaxStepsUnlimited) {
                         item(
                             headlineContent = { Text(stringResource(R.string.setting_termux_max_tool_steps)) },
                             supportingContent = { Text(stringResource(R.string.setting_agent_limits_max_steps_range_desc)) },
@@ -260,12 +268,15 @@ private fun LimitNumberInput(
     onCommit: (Long) -> Unit,
 ) {
     var text by remember(currentValue) { mutableStateOf(currentValue.toString()) }
+    var hasBeenFocused by remember { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
 
     fun commit() {
         val parsed = text.trim().toLongOrNull()
         if (parsed != null && parsed > 0L) {
-            onCommit(parsed)
+            if (parsed != currentValue) {
+                onCommit(parsed)
+            }
         } else {
             text = currentValue.toString()
         }
@@ -281,12 +292,20 @@ private fun LimitNumberInput(
             singleLine = true,
             modifier = Modifier
                 .width(96.dp)
-                .onFocusChanged { if (!it.isFocused) commit() },
+                .onFocusChanged { focusState ->
+                    if (focusState.isFocused) {
+                        hasBeenFocused = true
+                    } else if (hasBeenFocused) {
+                        hasBeenFocused = false
+                        commit()
+                    }
+                },
             keyboardOptions = KeyboardOptions(
                 keyboardType = KeyboardType.Number,
                 imeAction = ImeAction.Done,
             ),
             keyboardActions = KeyboardActions(onDone = {
+                hasBeenFocused = false
                 commit()
                 focusManager.clearFocus()
             }),

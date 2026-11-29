@@ -5,12 +5,15 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -36,15 +39,9 @@ private val MENTION_REGEX = Regex("@([A-Za-z0-9_-]+)")
 
 /**
  * Event-driven Antigravity-style `/swarm` coordinator built around a Shared Message Board
- * with `@mention` sleep/wake routing.
- *
- * - Every brief, progress update, diff review, and verification result is posted publicly
- *   to the board via `swarm_post`.
- * - Idle workers sleep at zero token cost; mentioning `@name` (or `@all`) wakes that
- *   exact worker with the unread board posts via [SubAgentEngine].
- * - Mentioning `@coordinator` wakes the parent conversation via [ChatService.sendMessage].
- * - A coordinator post starting with `[done]` (without mentions) finishes the swarm and
- *   retires active workers into `RETIRED`.
+ * with `@mention` sleep/wake routing, isolated per-worker persisted transcripts (hidden from
+ * main Chat History and inspectable inside the Swarm Board), and mid-turn `swarm_await_updates`
+ * orchestration so worker handoffs never clutter the user's scheduled message queue.
  */
 class SwarmCoordinator(
     private val swarmPreferences: SwarmPreferences,
@@ -53,6 +50,7 @@ class SwarmCoordinator(
     private val sessions = MutableStateFlow<Map<Uuid, SwarmSessionState>>(emptyMap())
     private val activeWorkerJobs = ConcurrentHashMap<String, Job>()
     private val parentAssistants = ConcurrentHashMap<Uuid, String>()
+    private val pendingCoordinatorPosts = ConcurrentHashMap<Uuid, MutableList<SwarmPost>>()
 
     private val chatService: ChatService by lazy {
         org.koin.java.KoinJavaComponent.getKoin().get<ChatService>()
@@ -72,6 +70,11 @@ class SwarmCoordinator(
         parentAssistants[conversationId] = assistantId
     }
 
+    private fun hasActiveWorkers(conversationId: Uuid): Boolean {
+        val prefix = "${conversationId}_"
+        return activeWorkerJobs.entries.any { (k, job) -> k.startsWith(prefix) && job.isActive }
+    }
+
     fun startSwarm(
         conversationId: Uuid,
         title: String,
@@ -79,6 +82,7 @@ class SwarmCoordinator(
         coordinatorModelLabel: String? = null,
     ): SwarmSessionState {
         stopSwarm(conversationId)
+        pendingCoordinatorPosts.remove(conversationId)
         val now = System.currentTimeMillis()
         val modelCfg = swarmPreferences.config.value
 
@@ -91,6 +95,7 @@ class SwarmCoordinator(
                     modelId = modelCfg.orchestratorModelId?.toString(),
                     modelLabel = coordinatorModelLabel ?: "coordinator",
                     status = SwarmMemberStatus.ACTIVE,
+                    conversationId = conversationId.toString(),
                 )
             )
             specs.forEach { spec ->
@@ -112,6 +117,9 @@ class SwarmCoordinator(
                         modelId = resolvedModelId,
                         modelLabel = resolvedModelId?.take(12) ?: spec.role.label.lowercase(),
                         status = SwarmMemberStatus.SLEEPING,
+                        // Stable dedicated conversation ID per bee (hidden from main Chat History,
+                        // persisted in Room so its live feed & full history open from Swarm Board).
+                        conversationId = Uuid.random().toString(),
                     )
                 )
             }
@@ -158,7 +166,7 @@ class SwarmCoordinator(
 
         lateinit var createdPost: SwarmPost
         var targetsToWake: List<SwarmMember> = emptyList()
-        var wakeCoordinator = false
+        var notifyCoordinator = false
         var hitRoundCap = false
 
         sessions.update { map ->
@@ -174,6 +182,7 @@ class SwarmCoordinator(
                         role = SwarmRole.COORDINATOR,
                         brief = "Coordinator",
                         status = SwarmMemberStatus.ACTIVE,
+                        conversationId = conversationId.toString(),
                     )
                 ),
             )
@@ -226,9 +235,9 @@ class SwarmCoordinator(
                 targetsToWake = updatedMembers.filter {
                     it.name in recipients && it.name != "coordinator" && it.status != SwarmMemberStatus.RETIRED
                 }
-                wakeCoordinator = "coordinator" in recipients && cleanSender != "coordinator"
+                notifyCoordinator = "coordinator" in recipients && cleanSender != "coordinator"
             } else if (hitRoundCap) {
-                wakeCoordinator = true
+                notifyCoordinator = true
             }
 
             map + (conversationId to current.copy(
@@ -239,12 +248,12 @@ class SwarmCoordinator(
             ))
         }
 
-        // Event-driven wake-up routing (suppressed if round cap or [done] ended the swarm)
+        // Event-driven wake-up routing
         targetsToWake.forEach { worker ->
             wakeWorker(conversationId, worker, createdPost)
         }
-        if (wakeCoordinator) {
-            wakeCoordinatorSession(conversationId, createdPost)
+        if (notifyCoordinator) {
+            queueOrDeliverCoordinatorUpdate(conversationId, createdPost)
         }
         return createdPost
     }
@@ -271,6 +280,7 @@ class SwarmCoordinator(
         activeWorkerJobs.keys.filter { it.startsWith(prefix) }.forEach { key ->
             activeWorkerJobs.remove(key)?.cancel()
         }
+        pendingCoordinatorPosts.remove(conversationId)
         sessions.update { map ->
             val current = map[conversationId] ?: return@update map
             map + (conversationId to current.copy(
@@ -317,6 +327,8 @@ class SwarmCoordinator(
                     modelId = worker.modelId,
                     runInBackground = false,
                     label = "@${worker.name} (${worker.role.label})",
+                    existingConversationId = worker.conversationId,
+                    titlePrefix = "[Swarm]",
                 )
                 when (val res = subAgentEngine.dispatch(parentAssistantId, conversationId.toString(), req)) {
                     is SubAgentEngine.DispatchResult.Ok -> {
@@ -346,24 +358,59 @@ class SwarmCoordinator(
                 Log.w(SWARM_TAG, "Worker @${worker.name} failed", e)
             } finally {
                 activeWorkerJobs.remove(jobKey)
+                // If this was the last active worker in the wave and coordinator updates were
+                // buffered while parallel workers were running, flush them cleanly in one batch.
+                flushCoordinatorUpdatesIfWaveSettled(conversationId)
             }
         }
         activeWorkerJobs[jobKey] = job
     }
 
-    private fun wakeCoordinatorSession(conversationId: Uuid, post: SwarmPost) {
-        val msg = "[Swarm Board #${post.id} from @${post.sender}]\n${post.body}\n\nRespond on the board via `swarm_post` (prefix with `[done]` when all work is verified and complete)."
-        chatService.sendMessage(
+    private fun queueOrDeliverCoordinatorUpdate(conversationId: Uuid, post: SwarmPost) {
+        val list = pendingCoordinatorPosts.computeIfAbsent(conversationId) { mutableListOf() }
+        synchronized(list) {
+            list.add(post)
+        }
+        flushCoordinatorUpdatesIfWaveSettled(conversationId)
+    }
+
+    private fun flushCoordinatorUpdatesIfWaveSettled(conversationId: Uuid) {
+        if (hasActiveWorkers(conversationId)) return
+        val list = pendingCoordinatorPosts.remove(conversationId) ?: return
+        val posts = synchronized(list) { list.toList() }
+        if (posts.isEmpty()) return
+
+        val digest = buildString {
+            appendLine("[Swarm Board Updates]")
+            posts.forEach { p ->
+                appendLine("#${p.id} @${p.sender}:")
+                appendLine(p.body)
+                appendLine()
+            }
+            append("Review the board updates above and respond via `swarm_post` (or prefix with `[done]` when all work is verified and complete).")
+        }.trim()
+
+        val summaryLine = posts.joinToString(", ") { "@${it.sender} (#${it.id})" }
+        val badgeMeta = buildJsonObject {
+            put("rikkahub.action", buildJsonObject {
+                put("label", "swarm update")
+                put("icon_key", "swarm")
+                put("trigger", "swarm")
+                put("user_text", "Board updates from $summaryLine")
+                put("is_skill", false)
+            })
+        }
+        chatService.deliverMidTurnOrWake(
             conversationId = conversationId,
-            content = listOf(UIMessagePart.Text(msg)),
-            answer = true,
+            message = digest,
+            metadata = badgeMeta,
         )
     }
 
     fun createSwarmTools(conversationId: Uuid): List<Tool> = listOf(
         Tool(
             name = "swarm_create",
-            description = "Create a /swarm session with named workers and a verifier on a Shared Message Board. Posts each member's public brief and wakes them in parallel.",
+            description = "Create a /swarm session with named workers and a verifier on a Shared Message Board. Posts each member's public brief and wakes them in parallel. Follow immediately with `swarm_await_updates` to wait for worker results inside the same turn.",
             parameters = {
                 InputSchema.Obj(
                     properties = buildJsonObject {
@@ -383,8 +430,8 @@ class SwarmCoordinator(
                                     put("model_id", buildJsonObject { put("type", "string") })
                                 })
                                 put("required", buildJsonArray {
-                                    add(kotlinx.serialization.json.JsonPrimitive("name"))
-                                    add(kotlinx.serialization.json.JsonPrimitive("brief"))
+                                    add(JsonPrimitive("name"))
+                                    add(JsonPrimitive("brief"))
                                 })
                             })
                         })
@@ -414,6 +461,63 @@ class SwarmCoordinator(
                             put("title", state.title)
                             put("member_count", state.members.size)
                             put("post_count", state.posts.size)
+                            put("last_post_id", state.posts.maxOfOrNull { it.id } ?: 0)
+                            put("hint", "Workers are now running in parallel. Call swarm_await_updates(since_post_id=${state.posts.maxOfOrNull { it.id } ?: 0}) to wait for their board posts cleanly inside this turn.")
+                        }.toString()
+                    )
+                )
+            },
+        ),
+        Tool(
+            name = "swarm_await_updates",
+            description = "Wait inside the current turn until active swarm workers finish posting to the Shared Message Board, then return all new board posts. Use this after `swarm_create` or `swarm_post` instead of ending your turn.",
+            parameters = {
+                InputSchema.Obj(
+                    properties = buildJsonObject {
+                        put("since_post_id", buildJsonObject {
+                            put("type", "integer")
+                            put("description", "Return posts with id greater than this value.")
+                        })
+                        put("timeout_seconds", buildJsonObject {
+                            put("type", "integer")
+                            put("description", "Max seconds to wait for active workers (default 240, max 600).")
+                        })
+                    },
+                    required = emptyList(),
+                )
+            },
+            needsApproval = { false },
+            execute = { args ->
+                val obj = args.jsonObject
+                val since = obj["since_post_id"]?.jsonPrimitive?.intOrNull ?: 0
+                val timeoutSec = (obj["timeout_seconds"]?.jsonPrimitive?.intOrNull ?: 240).coerceIn(5, 600)
+
+                // Wait until all currently dispatched workers for this conversation finish
+                withTimeoutOrNull(timeoutSec * 1_000L) {
+                    while (hasActiveWorkers(conversationId)) {
+                        delay(400)
+                    }
+                }
+                // Clear buffered coordinator posts since we are returning them directly right here
+                pendingCoordinatorPosts.remove(conversationId)
+
+                val state = currentSwarm(conversationId)
+                val newPosts = state?.posts?.filter { it.id > since }.orEmpty()
+                listOf(
+                    UIMessagePart.Text(
+                        buildJsonObject {
+                            put("live", state?.isLive ?: false)
+                            put("active_workers_remaining", hasActiveWorkers(conversationId))
+                            put("last_post_id", state?.posts?.maxOfOrNull { it.id } ?: since)
+                            put("posts", buildJsonArray {
+                                newPosts.forEach { p ->
+                                    addJsonObject {
+                                        put("id", p.id)
+                                        put("sender", p.sender)
+                                        put("body", p.body)
+                                    }
+                                }
+                            })
                         }.toString()
                     )
                 )
@@ -444,7 +548,7 @@ class SwarmCoordinator(
                             put("post_id", post.id)
                             put("done", post.isDoneMarker)
                             put("recipients", buildJsonArray {
-                                post.recipients.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) }
+                                post.recipients.forEach { add(JsonPrimitive(it)) }
                             })
                         }.toString()
                     )
@@ -525,6 +629,7 @@ class SwarmCoordinator(
             appendLine("You are now the COORDINATOR of an Antigravity-style /swarm.")
             appendLine("- Do NOT write implementation code or run build/test commands yourself.")
             appendLine("- Call `swarm_create(title, members)` to spawn named workers on non-overlapping slices plus a `@verifier` (role: verifier) to review diffs and run tests.")
+            appendLine("- Immediately call `swarm_await_updates(since_post_id=...)` after `swarm_create` or `swarm_post` so you stay in the same turn and receive worker results cleanly without ending the turn early.")
             appendLine("- Everyone communicates publicly on the Shared Message Board via `swarm_post` using `@name` or `@all` mentions (idle workers sleep for free until mentioned).")
             appendLine("- Once `@verifier` confirms all checks pass, call `swarm_post` starting with `[done] <summary>` (with no `@mention`) to finish the swarm and retire workers, then report the final result to the user.")
             appendLine("</swarm-coordinator>")

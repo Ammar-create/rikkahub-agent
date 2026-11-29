@@ -42,6 +42,7 @@ data class SwarmMember(
     val lastPostPreview: String = "",
     val postCount: Int = 0,
     val lastReadPostId: Int = 0,
+    val conversationId: String? = null,
 )
 
 data class SwarmPost(

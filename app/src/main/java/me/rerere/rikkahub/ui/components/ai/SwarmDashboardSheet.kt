@@ -74,7 +74,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.collectAsState
 import kotlinx.coroutines.delay
+import me.rerere.ai.core.MessageRole
+import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.ArrowDown01
 import me.rerere.hugeicons.stroke.ArrowLeft01
@@ -86,8 +90,13 @@ import me.rerere.rikkahub.swarm.SwarmMember
 import me.rerere.rikkahub.swarm.SwarmMemberStatus
 import me.rerere.rikkahub.swarm.SwarmPost
 import me.rerere.rikkahub.swarm.SwarmRole
+import me.rerere.rikkahub.data.repository.ConversationRepository
+import me.rerere.rikkahub.service.ChatService
 import me.rerere.rikkahub.swarm.SwarmSessionState
+import me.rerere.rikkahub.ui.components.richtext.MarkdownBlock
+import org.koin.compose.koinInject
 import kotlin.math.PI
+import kotlin.uuid.Uuid
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -208,6 +217,7 @@ fun SwarmDashboardSheet(
         enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
     )
     var selectedTab by remember { mutableIntStateOf(0) }
+    var inspectingMember by remember { mutableStateOf<SwarmMember?>(null) }
     val activeMemberCount = state.members.count { it.status != SwarmMemberStatus.RETIRED }
 
     ModalBottomSheet(
@@ -298,23 +308,52 @@ fun SwarmDashboardSheet(
             }
 
             AnimatedContent(
-                targetState = selectedTab,
+                targetState = inspectingMember,
                 transitionSpec = {
-                    val dir = if (targetState > initialState) 1 else -1
+                    val dir = if (targetState != null) 1 else -1
                     (slideInHorizontally(
                         animationSpec = spring(
                             dampingRatio = Spring.DampingRatioNoBouncy,
                             stiffness = Spring.StiffnessMediumLow,
                         )
-                    ) { it / 5 * dir } + fadeIn()) togetherWith
-                        (slideOutHorizontally { -it / 5 * dir } + fadeOut())
+                    ) { it / 4 * dir } + fadeIn()) togetherWith
+                        (slideOutHorizontally { -it / 4 * dir } + fadeOut())
                 },
-                label = "swarm_tab_switch",
-            ) { tab ->
-                when (tab) {
-                    0 -> SwarmBoardTab(state = state)
-                    1 -> SwarmMembersTab(state = state)
-                    else -> SwarmGraphTab(state = state)
+                label = "swarm_member_feed_nav",
+            ) { activeMember ->
+                if (activeMember != null) {
+                    SwarmWorkerFeedView(
+                        member = activeMember,
+                        onBack = { inspectingMember = null },
+                    )
+                } else {
+                    AnimatedContent(
+                        targetState = selectedTab,
+                        transitionSpec = {
+                            val dir = if (targetState > initialState) 1 else -1
+                            (slideInHorizontally(
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = Spring.StiffnessMediumLow,
+                                )
+                            ) { it / 5 * dir } + fadeIn()) togetherWith
+                                (slideOutHorizontally { -it / 5 * dir } + fadeOut())
+                        },
+                        label = "swarm_tab_switch",
+                    ) { tab ->
+                        when (tab) {
+                            0 -> SwarmBoardTab(state = state)
+                            1 -> SwarmMembersTab(
+                                state = state,
+                                onSelectMember = { member ->
+                                    if (member.name != "coordinator" && !member.conversationId.isNullOrBlank()) {
+                                        inspectingMember = member
+                                    }
+                                },
+                            )
+                            else -> SwarmGraphTab(state = state)
+                        }
+                    }
                 }
             }
         }
@@ -457,7 +496,10 @@ private fun SwarmBoardPostRow(
 }
 
 @Composable
-private fun SwarmMembersTab(state: SwarmSessionState) {
+private fun SwarmMembersTab(
+    state: SwarmSessionState,
+    onSelectMember: (SwarmMember) -> Unit,
+) {
     var searchQuery by remember { mutableStateOf("") }
     var showRetired by remember { mutableStateOf(true) }
     val q = searchQuery.trim().lowercase()
@@ -493,7 +535,12 @@ private fun SwarmMembersTab(state: SwarmSessionState) {
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             items(activeMembers, key = { it.name }) { member ->
-                SwarmMemberCard(member = member)
+                SwarmMemberCard(
+                    member = member,
+                    onClick = if (member.name != "coordinator" && !member.conversationId.isNullOrBlank()) {
+                        { onSelectMember(member) }
+                    } else null,
+                )
             }
             if (retiredMembers.isNotEmpty()) {
                 item("retired_header") {
@@ -521,7 +568,12 @@ private fun SwarmMembersTab(state: SwarmSessionState) {
                 }
                 if (showRetired) {
                     items(retiredMembers, key = { "ret_${it.name}" }) { member ->
-                        SwarmMemberCard(member = member)
+                        SwarmMemberCard(
+                            member = member,
+                            onClick = if (member.name != "coordinator" && !member.conversationId.isNullOrBlank()) {
+                                { onSelectMember(member) }
+                            } else null,
+                        )
                     }
                 }
             }
@@ -530,9 +582,17 @@ private fun SwarmMembersTab(state: SwarmSessionState) {
 }
 
 @Composable
-private fun SwarmMemberCard(member: SwarmMember) {
+private fun SwarmMemberCard(
+    member: SwarmMember,
+    onClick: (() -> Unit)? = null,
+) {
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (onClick != null) Modifier.clip(RoundedCornerShape(12.dp)).clickable { onClick() }
+                else Modifier
+            ),
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
@@ -586,6 +646,178 @@ private fun SwarmMemberCard(member: SwarmMember) {
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
                     )
+                }
+            }
+            if (onClick != null) {
+                Spacer(Modifier.width(4.dp))
+                Icon(
+                    imageVector = HugeIcons.ArrowRight01,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SwarmWorkerFeedView(
+    member: SwarmMember,
+    onBack: () -> Unit,
+) {
+    val chatService: ChatService = koinInject()
+    val conversationRepo: ConversationRepository = koinInject()
+    val workerUuid = remember(member.conversationId) {
+        member.conversationId?.let { runCatching { Uuid.parse(it) }.getOrNull() }
+    }
+    var persistedMessages by remember(workerUuid) { mutableStateOf<List<UIMessage>>(emptyList()) }
+
+    LaunchedEffect(workerUuid) {
+        val uuid = workerUuid ?: return@LaunchedEffect
+        val stored = runCatching { conversationRepo.getConversationById(uuid) }.getOrNull()
+        if (stored != null) {
+            persistedMessages = stored.currentMessages
+        }
+    }
+
+    val liveConversationState = workerUuid?.let { uuid ->
+        chatService.getConversationFlow(uuid).collectAsState().value
+    }
+    val messages = liveConversationState?.currentMessages?.takeIf { it.isNotEmpty() } ?: persistedMessages
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 300.dp, max = 520.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier.size(34.dp),
+            ) {
+                Icon(
+                    imageVector = HugeIcons.ArrowLeft01,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            Spacer(Modifier.width(6.dp))
+            PixelBeeAvatar(role = member.role, size = 24.dp)
+            Spacer(Modifier.width(8.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "@${member.name} · ${member.role.label}",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = when (member.status) {
+                        SwarmMemberStatus.ACTIVE -> stringResource(R.string.swarm_worker_status_live)
+                        SwarmMemberStatus.SLEEPING -> stringResource(R.string.swarm_worker_status_sleeping)
+                        SwarmMemberStatus.RETIRED -> stringResource(R.string.swarm_worker_status_archived)
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (member.status == SwarmMemberStatus.ACTIVE) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+            }
+        }
+
+        HorizontalDivider()
+
+        if (messages.isEmpty()) {
+            Text(
+                text = stringResource(R.string.swarm_worker_feed_empty),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(vertical = 20.dp, horizontal = 4.dp),
+            )
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(messages, key = { it.id.toString() }) { msg ->
+                    val isAssistant = msg.role == MessageRole.ASSISTANT
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isAssistant) {
+                            MaterialTheme.colorScheme.surfaceContainerHigh
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerLow
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                        ),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = if (isAssistant) "@${member.name}" else "Brief / Wake-up",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (isAssistant) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                            msg.parts.forEach { part ->
+                                when (part) {
+                                    is UIMessagePart.Tool -> {
+                                        val toolStatus = if (part.isExecuted) "done" else "running…"
+                                        Text(
+                                            text = "⚙ ${part.toolName} ($toolStatus)",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.secondary,
+                                        )
+                                    }
+                                    is UIMessagePart.Reasoning -> {
+                                        if (part.reasoning.isNotBlank()) {
+                                            Text(
+                                                text = "Thought: ${part.reasoning.take(220)}${if (part.reasoning.length > 220) "…" else ""}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                    is UIMessagePart.Text -> {
+                                        if (part.text.isNotBlank()) {
+                                            if (isAssistant) {
+                                                MarkdownBlock(
+                                                    content = part.text,
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                )
+                                            } else {
+                                                Text(
+                                                    text = part.text.take(320) + if (part.text.length > 320) "…" else "",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    else -> {}
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

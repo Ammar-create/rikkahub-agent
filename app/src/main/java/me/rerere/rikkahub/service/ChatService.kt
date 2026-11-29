@@ -90,10 +90,15 @@ import me.rerere.rikkahub.data.actions.ActiveGoalState
 import me.rerere.rikkahub.data.actions.ActiveLoopState
 import me.rerere.rikkahub.data.actions.AgentMode
 import me.rerere.rikkahub.data.actions.ArtifactRepository
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import me.rerere.rikkahub.data.actions.GOAL_COMPLETE_TOOL_NAME
+import me.rerere.rikkahub.data.actions.GOAL_UPDATE_TOOL_NAME
 import me.rerere.rikkahub.data.actions.SAVE_ARTIFACT_TOOL_NAME
 import me.rerere.rikkahub.data.actions.buildGoalModeSystemAddendum
 import me.rerere.rikkahub.data.actions.createGoalCompleteTool
+import me.rerere.rikkahub.data.actions.createGoalUpdateTool
 import me.rerere.rikkahub.data.actions.createSaveArtifactTool
 import me.rerere.rikkahub.data.actions.BtwHistoryState
 import me.rerere.rikkahub.swarm.SwarmCoordinator
@@ -150,6 +155,7 @@ import me.rerere.rikkahub.utils.applyPlaceholders
 import java.time.Instant
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.uuid.Uuid
@@ -507,6 +513,45 @@ class ChatService(
     private val goalStates = MutableStateFlow<Map<Uuid, ActiveGoalState>>(emptyMap())
     private val loopStates = MutableStateFlow<Map<Uuid, ActiveLoopState>>(emptyMap())
     private val loopJobs = ConcurrentHashMap<Uuid, Job>()
+    private val pendingMidTurnEvents = ConcurrentHashMap<Uuid, ConcurrentLinkedQueue<Pair<String, JsonObject?>>>()
+
+    /**
+     * Delivers an async completion event (such as a `mode="notify"` background task or a
+     * Swarm board digest) cleanly:
+     * - If a generation turn is actively running in [conversationId], buffers it for immediate
+     *   mid-turn injection inside `onAfterToolExecution` instead of stacking a fake scheduled
+     *   user message in the composer queue.
+     * - If the conversation is idle, sends it immediately to wake the model.
+     */
+    fun deliverMidTurnOrWake(
+        conversationId: Uuid,
+        message: String,
+        metadata: JsonObject? = null,
+    ) {
+        val session = sessions[conversationId]
+        val isActiveTurn = session?.getJob()?.isActive == true
+        if (isActiveTurn) {
+            val queue = pendingMidTurnEvents.computeIfAbsent(conversationId) { ConcurrentLinkedQueue() }
+            queue.add(message to metadata)
+            Log.i(TAG, "deliverMidTurnOrWake: buffered mid-turn event for active conversation $conversationId")
+        } else {
+            sendMessage(
+                conversationId = conversationId,
+                content = listOf(UIMessagePart.Text(message, metadata)),
+                answer = true,
+            )
+        }
+    }
+
+    private fun drainPendingMidTurnEvents(conversationId: Uuid): List<Pair<String, JsonObject?>> {
+        val queue = pendingMidTurnEvents[conversationId] ?: return emptyList()
+        val drained = mutableListOf<Pair<String, JsonObject?>>()
+        while (true) {
+            val next = queue.poll() ?: break
+            drained.add(next)
+        }
+        return drained
+    }
     private val nextConversationNotificationSequence = AtomicInteger(0)
 
     private fun notificationSequenceFor(conversationId: Uuid): Int =
@@ -945,16 +990,26 @@ class ChatService(
     fun getGoalStateFlow(conversationId: Uuid): Flow<ActiveGoalState?> =
         goalStates.map { it[conversationId] }.distinctUntilChanged()
 
-    fun startGoal(conversationId: Uuid, goal: String, maxIterations: Int = 12) {
+    fun startGoal(conversationId: Uuid, goal: String, maxIterations: Int = 4) {
         val trimmed = goal.trim()
         if (trimmed.isEmpty()) return
         val initial = ActiveGoalState(goal = trimmed, iteration = 1, maxIterations = maxIterations)
         goalStates.update { it + (conversationId to initial) }
+        val actionMeta = buildJsonObject {
+            put("rikkahub.action", buildJsonObject {
+                put("label", "goal")
+                put("icon_key", "goal")
+                put("trigger", "goal")
+                put("user_text", trimmed)
+                put("is_skill", false)
+            })
+        }
         sendMessage(
             conversationId = conversationId,
             content = listOf(
                 UIMessagePart.Text(
-                    "Active /goal started:\n$trimmed\n\nWork autonomously until every requirement is verified, then call `goal_complete`."
+                    text = "Operate in autonomous /goal mode for the following objective:\n$trimmed\n\nFirst, call `goal_update` to write your own crisp goal title and 2-6 concrete, verifiable milestones. Then work through them autonomously, updating `goal_update` as you finish milestones, and call `goal_complete` once everything is verified.",
+                    metadata = actionMeta,
                 )
             ),
             answer = true,
@@ -1081,9 +1136,18 @@ class ChatService(
         if (trimmed.isEmpty()) return
         val assistantId = getConversationFlow(conversationId).value.assistantId.toString()
         swarmCoordinatorOrNull()?.registerParentAssistant(conversationId, assistantId)
+        val actionMeta = buildJsonObject {
+            put("rikkahub.action", buildJsonObject {
+                put("label", "swarm")
+                put("icon_key", "swarm")
+                put("trigger", "swarm")
+                put("user_text", trimmed)
+                put("is_skill", false)
+            })
+        }
         sendMessage(
             conversationId = conversationId,
-            content = listOf(UIMessagePart.Text(SwarmCoordinator.buildCoordinatorPrompt(trimmed))),
+            content = listOf(UIMessagePart.Text(SwarmCoordinator.buildCoordinatorPrompt(trimmed), actionMeta)),
             answer = true,
         )
     }
@@ -1808,12 +1872,30 @@ class ChatService(
             }
         }
         val activeGoal = goalStates.value[conversationId]
-        if (activeGoal != null && !activeGoal.completed && result.none { it.name == GOAL_COMPLETE_TOOL_NAME }) {
-            result = result + createGoalCompleteTool { summary, verification ->
-                val fullSummary = if (!verification.isNullOrBlank()) "$summary ($verification)" else summary
-                goalStates.update { map ->
-                    val current = map[conversationId] ?: return@update map
-                    map + (conversationId to current.copy(completed = true, completionSummary = fullSummary))
+        if (activeGoal != null && !activeGoal.completed) {
+            if (result.none { it.name == GOAL_UPDATE_TOOL_NAME }) {
+                result = result + createGoalUpdateTool { planTitle, milestones, statusNote ->
+                    goalStates.update { map ->
+                        val current = map[conversationId] ?: return@update map
+                        map + (conversationId to current.copy(
+                            planTitle = planTitle ?: current.planTitle,
+                            milestones = if (milestones.isNotEmpty()) milestones else current.milestones,
+                            statusNote = statusNote ?: current.statusNote,
+                        ))
+                    }
+                }
+            }
+            if (result.none { it.name == GOAL_COMPLETE_TOOL_NAME }) {
+                result = result + createGoalCompleteTool { summary, verification ->
+                    val fullSummary = if (!verification.isNullOrBlank()) "$summary ($verification)" else summary
+                    goalStates.update { map ->
+                        val current = map[conversationId] ?: return@update map
+                        map + (conversationId to current.copy(
+                            completed = true,
+                            completionSummary = fullSummary,
+                            milestones = current.milestones.map { it.copy(done = true) },
+                        ))
+                    }
                 }
             }
         }
@@ -1987,18 +2069,37 @@ class ChatService(
                     }
                 },
                 onAfterToolExecution = { generatedMessages ->
-                    if (messageRange != null || !settings.enableAutoCompaction) {
+                    val midTurnEvents = drainPendingMidTurnEvents(conversationId)
+                    val baseMessages = if (midTurnEvents.isNotEmpty() && generatedMessages.isNotEmpty()) {
+                        val eventBlock = midTurnEvents.joinToString("\n\n") { (msgText, _) -> msgText }
+                        val lastMsg = generatedMessages.last()
+                        val lastToolIndex = lastMsg.parts.indexOfLast { it is UIMessagePart.Tool }
+                        if (lastToolIndex >= 0) {
+                            val updatedParts = lastMsg.parts.mapIndexed { idx, part ->
+                                if (idx == lastToolIndex && part is UIMessagePart.Tool) {
+                                    part.copy(
+                                        output = part.output + UIMessagePart.Text(
+                                            "\n\n<mid-turn-notification>\n$eventBlock\n</mid-turn-notification>"
+                                        )
+                                    )
+                                } else part
+                            }
+                            generatedMessages.dropLast(1) + lastMsg.copy(parts = updatedParts)
+                        } else {
+                            generatedMessages
+                        }
+                    } else {
+                        generatedMessages
+                    }
+
+                    val compactedResult = if (messageRange != null || !settings.enableAutoCompaction) {
                         null
                     } else {
-                        val actualPromptTokens = generatedMessages.lastOrNull()?.usage
+                        val actualPromptTokens = baseMessages.lastOrNull()?.usage
                             ?.promptTokens
                             ?.takeIf { it > 0 }
-                        // The provider reports usage before tool execution. Estimate only the
-                        // execution result appended afterwards so the threshold reflects the
-                        // next request without turning automatic compaction into a preflight
-                        // estimate of an otherwise unverified conversation.
                         val nextRequestTokens = ContextBudgetPlanner
-                            .estimateInputTokens(generatedMessages)
+                            .estimateInputTokens(baseMessages)
                         val triggerTokens = automaticCompactionTriggerTokens(settings, model)
                         if (actualPromptTokens == null ||
                             triggerTokens == null ||
@@ -2021,7 +2122,7 @@ class ChatService(
                                 force = true,
                             )
                             compacted.newlyCreatedAutoCompaction?.let { compaction ->
-                                generatedMessages.lastOrNull()
+                                baseMessages.lastOrNull()
                                     ?.takeIf { it.role == MessageRole.ASSISTANT }
                                     ?.let { sourceMessage ->
                                         attachAutomaticCompactionPresentation(
@@ -2035,6 +2136,8 @@ class ChatService(
                             compacted.messages
                         }
                     }
+
+                    compactedResult ?: if (midTurnEvents.isNotEmpty()) baseMessages else null
                 },
                 onBeforeModelRequest = {
                     awaitForegroundWorkReady()
@@ -2172,15 +2275,36 @@ class ChatService(
                     persistStreamingStateNow(conversationId, updateSearchIndex = true)
                 }
 
-                // Autonomous /goal continuation: if the turn ended cleanly without pending tool
-                // approvals and without calling goal_complete, enqueue the next verification/work turn.
+                // Flush any mid-turn notifications that arrived during final text streaming
+                // (after the last tool step) so no background task or swarm update is ever dropped.
+                if (completionCause == null) {
+                    val trailingEvents = drainPendingMidTurnEvents(conversationId)
+                    if (trailingEvents.isNotEmpty()) {
+                        val combinedText = trailingEvents.joinToString("\n\n") { it.first }
+                        val firstMeta = trailingEvents.firstNotNullOfOrNull { it.second }
+                        appScope.launch {
+                            delay(250)
+                            sendMessage(
+                                conversationId = conversationId,
+                                content = listOf(UIMessagePart.Text(combinedText, firstMeta)),
+                                answer = true,
+                            )
+                        }
+                    }
+                }
+
+                // Autonomous /goal milestone continuation: only nudge if an unchecked milestone
+                // remains (or milestones were never created yet on iteration 1), never spamming
+                // identical prompts endlessly.
                 if (completionCause == null) {
                     val activeGoal = goalStates.value[conversationId]
                     val hasPendingTools = updatedConversation.currentMessages.any { msg ->
                         msg.parts.any { it is UIMessagePart.Tool && it.isPending }
                     }
                     if (activeGoal != null && !activeGoal.completed && !hasPendingTools) {
-                        if (activeGoal.iteration < activeGoal.maxIterations) {
+                        val nextMilestone = activeGoal.nextOpenMilestone
+                        val needsMilestonePlan = activeGoal.milestones.isEmpty() && activeGoal.iteration == 1
+                        if ((nextMilestone != null || needsMilestonePlan) && activeGoal.iteration < activeGoal.maxIterations) {
                             val nextIteration = activeGoal.iteration + 1
                             goalStates.update {
                                 it + (conversationId to activeGoal.copy(iteration = nextIteration))
@@ -2189,22 +2313,33 @@ class ChatService(
                                 delay(600)
                                 val stillActive = goalStates.value[conversationId]
                                 if (stillActive != null && !stillActive.completed) {
+                                    val promptText = if (nextMilestone != null) {
+                                        "Continue with the next open milestone for your active goal (\"${stillActive.planTitle ?: stillActive.goal}\"): ${nextMilestone.title}. Update progress via `goal_update` and call `goal_complete` once all milestones are verified."
+                                    } else {
+                                        "Call `goal_update` to define your concrete milestones for \"${stillActive.goal}\", execute them, and call `goal_complete` once verified."
+                                    }
+                                    val labelText = nextMilestone?.title ?: "Define goal milestones"
+                                    val meta = buildJsonObject {
+                                        put("rikkahub.action", buildJsonObject {
+                                            put("label", "goal · next milestone")
+                                            put("icon_key", "goal")
+                                            put("trigger", "goal")
+                                            put("user_text", labelText)
+                                            put("is_skill", false)
+                                        })
+                                    }
                                     sendMessage(
                                         conversationId = conversationId,
-                                        content = listOf(
-                                            UIMessagePart.Text(
-                                                "[/goal continuation $nextIteration/${stillActive.maxIterations}] Continue working toward the active goal: \"${stillActive.goal}\". Verify all criteria against real tool output and call `goal_complete` once finished."
-                                            )
-                                        ),
+                                        content = listOf(UIMessagePart.Text(promptText, meta)),
                                         answer = true,
                                     )
                                 }
                             }
-                        } else {
+                        } else if (activeGoal.milestones.isNotEmpty() && nextMilestone == null) {
                             goalStates.update {
                                 it + (conversationId to activeGoal.copy(
                                     completed = true,
-                                    completionSummary = "Reached max iterations (${activeGoal.maxIterations}) for: ${activeGoal.goal}",
+                                    completionSummary = activeGoal.planTitle ?: activeGoal.goal,
                                 ))
                             }
                         }
@@ -2442,10 +2577,24 @@ class ChatService(
                             append("Use workspace_background_status(id=\"${bgStatus.id}\") for full captured output.")
                         }
                     }.trim()
-                    sendMessage(
+                    val bgSummary = if (succeeded) {
+                        "Finished: ${bgStatus.label ?: bgStatus.command.take(48)} (${durationSec}s)"
+                    } else {
+                        "Failed (exit $exitCode): ${bgStatus.label ?: bgStatus.command.take(48)}"
+                    }
+                    val bgMeta = buildJsonObject {
+                        put("rikkahub.action", buildJsonObject {
+                            put("label", "background task")
+                            put("icon_key", "terminal")
+                            put("trigger", "background")
+                            put("user_text", bgSummary)
+                            put("is_skill", false)
+                        })
+                    }
+                    deliverMidTurnOrWake(
                         conversationId = conversationId,
-                        content = listOf(UIMessagePart.Text(messageText)),
-                        answer = true,
+                        message = messageText,
+                        metadata = bgMeta,
                     )
                 }
             } else {

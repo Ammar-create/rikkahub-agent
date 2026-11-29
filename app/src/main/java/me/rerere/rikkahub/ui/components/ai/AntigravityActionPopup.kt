@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -27,6 +28,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -61,6 +63,7 @@ import me.rerere.rikkahub.data.actions.AgentAction
 import me.rerere.rikkahub.data.actions.AgentMode
 import me.rerere.rikkahub.data.actions.SelectedComposerBadge
 import me.rerere.rikkahub.data.files.SkillMetadata
+import me.rerere.rikkahub.utils.formatNumber
 
 data class ActionSubCommand(
     val id: String,
@@ -522,23 +525,27 @@ fun ComposerModePill(
     val isPlan = mode == AgentMode.PLAN
     val isBuild = mode == AgentMode.BUILD
     val pillBg = when {
-        isPlan -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f)
-        isBuild -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
-        else -> MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.6f)
+        isPlan -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f)
+        isBuild -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
+        else -> MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.75f)
     }
     val pillFg = when {
-        isPlan -> MaterialTheme.colorScheme.onTertiaryContainer
+        isPlan -> MaterialTheme.colorScheme.onSecondaryContainer
         isBuild -> MaterialTheme.colorScheme.onPrimaryContainer
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
 
-    Box(modifier = modifier) {
+    Box(
+        modifier = modifier,
+        contentAlignment = Alignment.Center,
+    ) {
         Row(
             modifier = Modifier
+                .height(34.dp)
                 .clip(RoundedCornerShape(10.dp))
                 .background(pillBg)
                 .clickable { expanded = true }
-                .padding(horizontal = 8.dp, vertical = 5.dp),
+                .padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
@@ -630,6 +637,7 @@ fun ContextBreakdownDialog(
     val stats = remember(messages) {
         var userChars = 0L
         var assistantChars = 0L
+        var reasoningChars = 0L
         var toolChars = 0L
         var toolCalls = 0
         messages.forEach { msg ->
@@ -642,6 +650,9 @@ fun ContextBreakdownDialog(
                             assistantChars += part.text.length
                         }
                     }
+                    is UIMessagePart.Reasoning -> {
+                        reasoningChars += part.reasoning.length
+                    }
                     is UIMessagePart.Tool -> {
                         toolCalls++
                         toolChars += part.input.length
@@ -653,14 +664,29 @@ fun ContextBreakdownDialog(
                 }
             }
         }
-        val totalChars = userChars + assistantChars + toolChars
+        val latestUsage = messages.asReversed().firstOrNull { it.usage != null }?.usage
+        val estUser = userChars / 4L
+        val estAssistant = assistantChars / 4L
+        val estReasoning = reasoningChars / 4L
+        val estTool = toolChars / 4L
+        val estVisibleTotal = estUser + estAssistant + estReasoning + estTool
+        val reportedPrompt = latestUsage?.promptTokens?.takeIf { it > 0 }?.toLong()
+        val reportedCached = latestUsage?.cachedTokens?.takeIf { it > 0 }?.toLong() ?: 0L
+        val reportedCompletion = latestUsage?.completionTokens?.takeIf { it > 0 }?.toLong()
+        val estOverhead = reportedPrompt?.let { (it - estVisibleTotal).coerceAtLeast(0L) }
+
         ContextStats(
             messageCount = messages.size,
             toolCallCount = toolCalls,
-            estUserTokens = (userChars / 4L),
-            estAssistantTokens = (assistantChars / 4L),
-            estToolTokens = (toolChars / 4L),
-            estTotalTokens = (totalChars / 4L),
+            estUserTokens = estUser,
+            estAssistantTokens = estAssistant,
+            estReasoningTokens = estReasoning,
+            estToolTokens = estTool,
+            estVisibleTotalTokens = estVisibleTotal,
+            reportedPromptTokens = reportedPrompt,
+            reportedCachedTokens = reportedCached,
+            reportedCompletionTokens = reportedCompletion,
+            estSystemAndSchemaTokens = estOverhead,
         )
     }
 
@@ -677,6 +703,43 @@ fun ContextBreakdownDialog(
                     text = stringResource(R.string.actions_context_messages_row, stats.messageCount, stats.toolCallCount),
                     style = MaterialTheme.typography.bodyMedium,
                 )
+                stats.reportedPromptTokens?.let { promptTokens ->
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                    Text(
+                        text = stringResource(
+                            R.string.actions_context_provider_prompt,
+                            promptTokens.toInt().formatNumber(),
+                        ),
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    if (stats.reportedCachedTokens > 0L && promptTokens > 0L) {
+                        val hit = stats.reportedCachedTokens.coerceAtMost(promptTokens)
+                        val miss = promptTokens - hit
+                        val rate = (hit * 100L / promptTokens).toInt()
+                        Text(
+                            text = stringResource(
+                                R.string.actions_context_provider_cache,
+                                hit.toInt().formatNumber(),
+                                miss.toInt().formatNumber(),
+                                rate,
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    stats.reportedCompletionTokens?.let { compTokens ->
+                        Text(
+                            text = stringResource(
+                                R.string.actions_context_provider_completion,
+                                compTokens.toInt().formatNumber(),
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
                 Text(
                     text = stringResource(R.string.actions_context_user_tokens, stats.estUserTokens),
                     style = MaterialTheme.typography.bodySmall,
@@ -688,12 +751,24 @@ fun ContextBreakdownDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(
-                    text = stringResource(R.string.actions_context_tool_tokens, stats.estToolTokens),
+                    text = stringResource(R.string.actions_context_reasoning_tokens, stats.estReasoningTokens),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(
-                    text = stringResource(R.string.actions_context_total_tokens, stats.estTotalTokens),
+                    text = stringResource(R.string.actions_context_tool_tokens, stats.estToolTokens),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                stats.estSystemAndSchemaTokens?.takeIf { it > 0L }?.let { overhead ->
+                    Text(
+                        text = stringResource(R.string.actions_context_system_overhead, overhead),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Text(
+                    text = stringResource(R.string.actions_context_total_tokens, stats.estVisibleTotalTokens),
                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                 )
             }
@@ -711,6 +786,11 @@ private data class ContextStats(
     val toolCallCount: Int,
     val estUserTokens: Long,
     val estAssistantTokens: Long,
+    val estReasoningTokens: Long,
     val estToolTokens: Long,
-    val estTotalTokens: Long,
+    val estVisibleTotalTokens: Long,
+    val reportedPromptTokens: Long?,
+    val reportedCachedTokens: Long,
+    val reportedCompletionTokens: Long?,
+    val estSystemAndSchemaTokens: Long?,
 )

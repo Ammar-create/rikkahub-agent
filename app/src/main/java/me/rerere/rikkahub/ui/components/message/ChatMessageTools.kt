@@ -1,7 +1,24 @@
 package me.rerere.rikkahub.ui.components.message
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -14,8 +31,13 @@ import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -29,6 +51,7 @@ import androidx.compose.material3.SheetValue
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -36,7 +59,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.dokar.sonner.ToastType
@@ -53,6 +78,8 @@ import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.common.http.jsonObjectOrNull
 import me.rerere.hugeicons.HugeIcons
+import me.rerere.hugeicons.stroke.ArrowLeft01
+import me.rerere.hugeicons.stroke.ArrowRight01
 import me.rerere.hugeicons.stroke.BubbleChatQuestion
 import me.rerere.hugeicons.stroke.Cancel01
 import me.rerere.hugeicons.stroke.Refresh03
@@ -555,10 +582,37 @@ private fun ChainOfThoughtScope.AskUserToolStep(
     val answers = remember { mutableStateMapOf<String, String>() }
     // Track selected options for multi questions
     val multiAnswers = remember { mutableStateMapOf<String, Set<String>>() }
+    var currentIndex by remember(questions.size) { mutableIntStateOf(0) }
+    var wrapUpSoon by remember { mutableStateOf(false) }
 
     val firstQuestion = questions.firstOrNull()?.question ?: "..."
-
     var expanded by remember { mutableStateOf(true) }
+
+    fun isQuestionAnswered(q: AskUserQuestion): Boolean = when (q.selectionType) {
+        "multi" -> !multiAnswers[q.id].isNullOrEmpty() || !answers[q.id].isNullOrBlank()
+        else -> !answers[q.id].isNullOrBlank()
+    }
+
+    fun submitAnswers(directive: String? = null) {
+        if (onToolAnswer == null) return
+        val answerPayload = buildJsonObject {
+            put("answers", buildJsonObject {
+                questions.forEach { q ->
+                    val value = when (q.selectionType) {
+                        "multi" -> (multiAnswers[q.id].orEmpty().toList() +
+                            listOfNotNull(answers[q.id]?.takeIf { it.isNotBlank() }))
+                            .joinToString(", ")
+                        else -> answers[q.id].orEmpty()
+                    }
+                    put(q.id, JsonPrimitive(value))
+                }
+            })
+            if (directive != null) {
+                put("user_directive", JsonPrimitive(directive))
+            }
+        }
+        onToolAnswer(tool.toolCallId, answerPayload.toString())
+    }
 
     ControlledChainOfThoughtStep(
         expanded = expanded,
@@ -571,7 +625,8 @@ private fun ChainOfThoughtScope.AskUserToolStep(
                     imageVector = HugeIcons.BubbleChatQuestion,
                     contentDescription = null,
                     modifier = Modifier.size(16.dp),
-                    tint = LocalContentColor.current.copy(alpha = 0.7f)
+                    tint = if (isPending) MaterialTheme.colorScheme.primary
+                    else LocalContentColor.current.copy(alpha = 0.7f)
                 )
             }
         },
@@ -589,118 +644,288 @@ private fun ChainOfThoughtScope.AskUserToolStep(
             )
         },
         content = {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                questions.forEach { q ->
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text = q.question,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface,
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateContentSize(
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioLowBouncy,
+                            stiffness = Spring.StiffnessMediumLow,
                         )
+                    ),
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (isPending) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)
+                    } else {
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.40f)
+                    },
+                ),
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                ) {
+                    if (isPending && onToolAnswer != null && questions.isNotEmpty()) {
+                        val safeIndex = currentIndex.coerceIn(0, questions.lastIndex)
+                        val answeredCount = questions.count { isQuestionAnswered(it) }
 
-                        if (isPending && onToolAnswer != null) {
-                            if (q.options.isNotEmpty()) {
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                        // Header with step counter & interactive dot indicators for multi-question batches
+                        if (questions.size > 1) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = stringResource(
+                                        R.string.ask_user_step_counter,
+                                        safeIndex + 1,
+                                        questions.size,
+                                    ),
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    q.options.forEach { option ->
-                                        val selectedOptions = multiAnswers[q.id] ?: emptySet()
-                                        FilterChip(
-                                            selected = if (q.selectionType == "multi") {
-                                                option in selectedOptions
-                                            } else {
-                                                answers[q.id] == option
-                                            },
-                                            onClick = {
-                                                if (q.selectionType == "multi") {
-                                                    multiAnswers[q.id] = if (option in selectedOptions) {
-                                                        selectedOptions - option
-                                                    } else {
-                                                        selectedOptions + option
+                                    questions.forEachIndexed { idx, qItem ->
+                                        val isCurrent = idx == safeIndex
+                                        val isDone = isQuestionAnswered(qItem)
+                                        Box(
+                                            modifier = Modifier
+                                                .size(if (isCurrent) 9.dp else 7.dp)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    when {
+                                                        isCurrent -> MaterialTheme.colorScheme.primary
+                                                        isDone -> MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                                                        else -> MaterialTheme.colorScheme.outlineVariant
                                                     }
-                                                } else {
-                                                    answers[q.id] = option
-                                                }
-                                            },
-                                            label = {
-                                                Text(
-                                                    text = option,
-                                                    style = MaterialTheme.typography.labelSmall,
                                                 )
-                                            },
+                                                .clickable { currentIndex = idx },
                                         )
                                     }
                                 }
                             }
-
-                            OutlinedTextField(
-                                value = answers[q.id] ?: "",
-                                onValueChange = { answers[q.id] = it },
-                                modifier = Modifier.fillMaxWidth(),
-                                textStyle = MaterialTheme.typography.bodySmall,
-                                singleLine = false,
-                                minLines = 1,
-                                maxLines = 3,
-                            )
-                        } else if (isAnswered) {
-                            // Show the user's answer
-                            val answeredState = tool.approvalState as ToolApprovalState.Answered
-                            val answerJson = runCatching {
-                                JsonInstant.parseToJsonElement(answeredState.answer)
-                            }.getOrNull()
-                            val answerText = answerJson?.jsonObject?.get("answers")
-                                ?.jsonObject?.get(q.id)?.jsonPrimitive?.contentOrNull
-                                ?: answeredState.answer
-                            Text(
-                                text = answerText,
-                                style = MaterialTheme.typography.bodySmall,
+                            LinearProgressIndicator(
+                                progress = { (safeIndex + 1).toFloat() / questions.size.coerceAtLeast(1) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(3.dp)
+                                    .clip(RoundedCornerShape(999.dp)),
                                 color = MaterialTheme.colorScheme.primary,
+                                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                             )
                         }
-                    }
-                }
 
-                // Submit button
-                if (isPending && onToolAnswer != null) {
-                    FilledTonalButton(
-                        onClick = {
-                            val answerPayload = buildJsonObject {
-                                put("answers", buildJsonObject {
-                                    questions.forEach { q ->
-                                        when (q.selectionType) {
-                                            "multi" -> put(q.id, JsonPrimitive(
-                                                (multiAnswers[q.id].orEmpty().toList() +
-                                                    listOfNotNull(answers[q.id]?.takeIf { it.isNotBlank() }))
-                                                    .joinToString(", ")
-                                            ))
-                                            else -> put(q.id, JsonPrimitive(answers[q.id] ?: ""))
+                        // Spring-animated single question slide view
+                        AnimatedContent(
+                            targetState = safeIndex,
+                            transitionSpec = {
+                                val dir = if (targetState >= initialState) 1 else -1
+                                (slideInHorizontally(
+                                    animationSpec = spring(
+                                        dampingRatio = Spring.DampingRatioLowBouncy,
+                                        stiffness = Spring.StiffnessMediumLow,
+                                    )
+                                ) { it / 3 * dir } + fadeIn()) togetherWith
+                                    (slideOutHorizontally { -it / 3 * dir } + fadeOut())
+                            },
+                            label = "ask_user_question_step",
+                        ) { qIdx ->
+                            val q = questions[qIdx]
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = q.question,
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+
+                                if (q.options.isNotEmpty()) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        q.options.forEach { option ->
+                                            val selectedOptions = multiAnswers[q.id] ?: emptySet()
+                                            FilterChip(
+                                                selected = if (q.selectionType == "multi") {
+                                                    option in selectedOptions
+                                                } else {
+                                                    answers[q.id] == option
+                                                },
+                                                onClick = {
+                                                    if (q.selectionType == "multi") {
+                                                        multiAnswers[q.id] = if (option in selectedOptions) {
+                                                            selectedOptions - option
+                                                        } else {
+                                                            selectedOptions + option
+                                                        }
+                                                    } else {
+                                                        answers[q.id] = option
+                                                    }
+                                                },
+                                                label = {
+                                                    Text(
+                                                        text = option,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                    )
+                                                },
+                                            )
                                         }
                                     }
-                                })
+                                }
+
+                                OutlinedTextField(
+                                    value = answers[q.id] ?: "",
+                                    onValueChange = { answers[q.id] = it },
+                                    placeholder = {
+                                        Text(
+                                            text = if (q.options.isNotEmpty()) {
+                                                stringResource(R.string.ask_user_custom_answer_hint)
+                                            } else {
+                                                stringResource(R.string.ask_user_type_answer_hint)
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                        )
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    textStyle = MaterialTheme.typography.bodySmall,
+                                    singleLine = false,
+                                    minLines = 1,
+                                    maxLines = 3,
+                                )
                             }
-                            onToolAnswer(tool.toolCallId, answerPayload.toString())
-                        },
-                        enabled = questions.all { q ->
-                            when (q.selectionType) {
-                                "multi" -> !multiAnswers[q.id].isNullOrEmpty() || !answers[q.id].isNullOrBlank()
-                                else -> !answers[q.id].isNullOrBlank()
+                        }
+
+                        // Stepper & Submit controls
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (questions.size > 1 && safeIndex > 0) {
+                                OutlinedButton(
+                                    onClick = { currentIndex = (safeIndex - 1).coerceAtLeast(0) },
+                                ) {
+                                    Icon(
+                                        imageVector = HugeIcons.ArrowLeft01,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(stringResource(R.string.ask_user_prev))
+                                }
                             }
-                        },
-                        modifier = Modifier.align(Alignment.End),
-                    ) {
-                        Icon(
-                            imageVector = HugeIcons.Tick01,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
+                            Spacer(Modifier.weight(1f))
+                            if (questions.size > 1 && safeIndex < questions.lastIndex) {
+                                FilledTonalButton(
+                                    onClick = { currentIndex = (safeIndex + 1).coerceAtMost(questions.lastIndex) },
+                                ) {
+                                    Text(stringResource(R.string.ask_user_next))
+                                    Spacer(Modifier.width(4.dp))
+                                    Icon(
+                                        imageVector = HugeIcons.ArrowRight01,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                }
+                            } else {
+                                Button(
+                                    onClick = {
+                                        val directive = if (wrapUpSoon) {
+                                            "WRAP_UP_SOON: Please wrap up questioning — ask at most 1-2 final essential questions only if strictly necessary, otherwise proceed now."
+                                        } else null
+                                        submitAnswers(directive)
+                                    },
+                                    enabled = answeredCount > 0,
+                                ) {
+                                    Icon(
+                                        imageVector = HugeIcons.Tick01,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.chat_message_tool_submit),
+                                        modifier = Modifier.padding(start = 4.dp),
+                                    )
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
                         )
-                        Text(
-                            text = stringResource(R.string.chat_message_tool_submit),
-                            modifier = Modifier.padding(start = 4.dp),
-                        )
+
+                        // "Enough questions" / "1-2 final Qs max" control bar
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            FilterChip(
+                                selected = wrapUpSoon,
+                                onClick = { wrapUpSoon = !wrapUpSoon },
+                                label = {
+                                    Text(
+                                        text = stringResource(R.string.ask_user_wrap_up_chip),
+                                        style = MaterialTheme.typography.labelSmall,
+                                    )
+                                },
+                            )
+                            FilledTonalButton(
+                                onClick = {
+                                    submitAnswers(
+                                        "ENOUGH_QUESTIONS_PROCEED: The user has signaled that these questions are enough. Do NOT ask any more questions — summarize what you have and proceed directly with reasonable defaults."
+                                    )
+                                },
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.ask_user_enough_proceed),
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                            }
+                        }
+                    } else if (isAnswered) {
+                        val answeredState = tool.approvalState as ToolApprovalState.Answered
+                        val answerJson = runCatching {
+                            JsonInstant.parseToJsonElement(answeredState.answer)
+                        }.getOrNull()
+                        val directive = answerJson?.jsonObject?.get("user_directive")?.jsonPrimitive?.contentOrNull
+                        questions.forEach { q ->
+                            val answerText = answerJson?.jsonObject?.get("answers")
+                                ?.jsonObject?.get(q.id)?.jsonPrimitive?.contentOrNull
+                                ?.takeIf { it.isNotBlank() }
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = q.question,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    text = answerText ?: stringResource(R.string.ask_user_skipped_answer),
+                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        }
+                        if (!directive.isNullOrBlank()) {
+                            Text(
+                                text = if (directive.startsWith("ENOUGH_QUESTIONS")) {
+                                    stringResource(R.string.ask_user_enough_sent)
+                                } else {
+                                    stringResource(R.string.ask_user_wrap_up_sent)
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
             }

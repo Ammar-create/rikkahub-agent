@@ -117,7 +117,7 @@ object BuiltInActions {
             description = "Interview me to align on a plan.",
             iconKey = "grill",
             kind = ActionKind.PROMPT,
-            promptTemplate = "Interview me thoroughly before writing any code or executing changes. Use `ask_user` (or one focused question at a time) to uncover ambiguities, constraints, edge cases, architecture trade-offs, and success criteria. Keep questioning until we are 100% aligned, then summarize the agreed spec.\n\nTopic:\n{{args}}",
+            promptTemplate = "Interview me concisely before writing code or executing changes. Use `ask_user` in at most 2-3 focused rounds (3-4 high-impact questions per round) to clarify core goals, constraints, and key trade-offs — do NOT drag out endless interrogation. If I signal that questions are enough or to wrap up, stop immediately, summarize the agreed spec, and proceed.\n\nTopic:\n{{args}}",
             isBuiltIn = true,
         ),
         AgentAction(

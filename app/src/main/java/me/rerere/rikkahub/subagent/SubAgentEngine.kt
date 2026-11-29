@@ -403,15 +403,25 @@ class SubAgentEngine(
         val effectiveTask = profile?.systemPrompt?.trim()?.takeIf { it.isNotEmpty() }
             ?.let { "$it\n\n${request.task}" }
             ?: request.task
-        val conv = Conversation.ofId(
-            id = Uuid.random(),
-            assistantId = parentAsstUuid,
-            newConversation = true,
-        ).copy(
-            title = "[Sub-agent] ${request.label?.take(40) ?: request.task.take(40)}",
-            chatModelId = resolvedChatModelId,
-        )
-        conversationRepo.insertConversation(conv)
+        val requestedConvUuid = request.existingConversationId
+            ?.let { runCatching { Uuid.parse(it) }.getOrNull() }
+        val existingConv = requestedConvUuid?.let { conversationRepo.getConversationById(it) }
+        val titlePrefix = request.titlePrefix?.takeIf { it.isNotBlank() } ?: "[Sub-agent]"
+        val conv = if (existingConv != null) {
+            existingConv
+        } else {
+            val created = Conversation.ofId(
+                id = requestedConvUuid ?: Uuid.random(),
+                assistantId = parentAsstUuid,
+                newConversation = true,
+            ).copy(
+                title = "$titlePrefix ${request.label?.take(40) ?: request.task.take(40)}",
+                chatModelId = resolvedChatModelId,
+            )
+            conversationRepo.insertConversation(created)
+            created
+        }
+        registry.update(runId) { it.copy(conversationId = conv.id.toString()) }
         chatService.initializeConversation(conv.id)
         HeadlessConversations.mark(conv.id)
         try {

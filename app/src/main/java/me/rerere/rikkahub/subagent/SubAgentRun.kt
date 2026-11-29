@@ -33,6 +33,7 @@ data class SubAgentRun(
     val tokensIn: Long = 0,
     val tokensOut: Long = 0,
     val tripCount: Int = 0,
+    val conversationId: String? = null,
 )
 
 @Serializable
@@ -89,6 +90,8 @@ data class SubAgentRequest(
     val timeoutSeconds: Int = SubAgentDefaults.DEFAULT_TIMEOUT_SECONDS,
     val maxTrips: Int = SubAgentDefaults.DEFAULT_MAX_TRIPS,
     val label: String? = null,
+    val existingConversationId: String? = null,
+    val titlePrefix: String? = null,
 )
 
 object SubAgentRequestValidator {

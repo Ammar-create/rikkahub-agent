@@ -1,7 +1,11 @@
 package me.rerere.rikkahub.data.actions
 
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -9,15 +13,29 @@ import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessagePart
 
+const val GOAL_UPDATE_TOOL_NAME = "goal_update"
 const val GOAL_COMPLETE_TOOL_NAME = "goal_complete"
+
+data class GoalMilestone(
+    val id: String,
+    val title: String,
+    val done: Boolean = false,
+)
 
 data class ActiveGoalState(
     val goal: String,
+    val planTitle: String? = null,
+    val milestones: List<GoalMilestone> = emptyList(),
+    val statusNote: String? = null,
     val iteration: Int = 1,
-    val maxIterations: Int = 12,
+    val maxIterations: Int = 6,
     val completed: Boolean = false,
     val completionSummary: String? = null,
-)
+) {
+    val completedMilestoneCount: Int get() = milestones.count { it.done }
+    val totalMilestoneCount: Int get() = milestones.size
+    val nextOpenMilestone: GoalMilestone? get() = milestones.firstOrNull { !it.done }
+}
 
 data class ActiveLoopState(
     val intervalMs: Long,
@@ -27,13 +45,82 @@ data class ActiveLoopState(
     val nextRunAtMs: Long = 0L,
 )
 
+fun createGoalUpdateTool(
+    onGoalUpdated: (planTitle: String?, milestones: List<GoalMilestone>, statusNote: String?) -> Unit,
+): Tool = Tool(
+    name = GOAL_UPDATE_TOOL_NAME,
+    description = """
+        Define or update the structured checklist of concrete milestones for the active /goal.
+        Call this at the start of a /goal to formulate your own verifiable milestones (2-6 items),
+        and call it again as you complete milestones to keep the user's live goal tracker up to date.
+    """.trimIndent().replace("\n", " "),
+    parameters = {
+        InputSchema.Obj(
+            properties = buildJsonObject {
+                put("title", buildJsonObject {
+                    put("type", "string")
+                    put("description", "Short, clear title for the goal (e.g. 'Apple-themed web calculator').")
+                })
+                put("status_note", buildJsonObject {
+                    put("type", "string")
+                    put("description", "Optional brief one-line status of what you are doing right now.")
+                })
+                put("milestones", buildJsonObject {
+                    put("type", "array")
+                    put("description", "Ordered list of 2-6 concrete verifiable milestones.")
+                    put("items", buildJsonObject {
+                        put("type", "object")
+                        put("properties", buildJsonObject {
+                            put("id", buildJsonObject { put("type", "string") })
+                            put("title", buildJsonObject { put("type", "string") })
+                            put("done", buildJsonObject { put("type", "boolean") })
+                        })
+                        put("required", buildJsonArray {
+                            add(JsonPrimitive("title"))
+                            add(JsonPrimitive("done"))
+                        })
+                    })
+                })
+            },
+            required = listOf("milestones"),
+        )
+    },
+    needsApproval = { false },
+    execute = { args ->
+        val obj = args.jsonObject
+        val title = obj["title"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        val statusNote = obj["status_note"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        val milestones = obj["milestones"]?.jsonArray?.mapIndexedNotNull { idx, el ->
+            val m = runCatching { el.jsonObject }.getOrNull() ?: return@mapIndexedNotNull null
+            val mTitle = m["title"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                ?: return@mapIndexedNotNull null
+            val mId = m["id"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                ?: "m${idx + 1}"
+            val done = m["done"]?.jsonPrimitive?.booleanOrNull ?: false
+            GoalMilestone(id = mId, title = mTitle, done = done)
+        }.orEmpty()
+
+        onGoalUpdated(title, milestones, statusNote)
+        val doneCount = milestones.count { it.done }
+        listOf(
+            UIMessagePart.Text(
+                buildJsonObject {
+                    put("goal_updated", true)
+                    put("completed_milestones", doneCount)
+                    put("total_milestones", milestones.size)
+                }.toString()
+            )
+        )
+    },
+)
+
 fun createGoalCompleteTool(
     onGoalCompleted: (summary: String, verification: String?) -> Unit,
 ): Tool = Tool(
     name = GOAL_COMPLETE_TOOL_NAME,
     description = """
         Signal that the active /goal objective has been completely finished and verified.
-        Call this ONLY after you have verified all acceptance criteria against real tool output.
+        Call this ONLY after all milestones are done and verified against real tool output.
     """.trimIndent().replace("\n", " "),
     parameters = {
         InputSchema.Obj(
@@ -68,14 +155,24 @@ fun createGoalCompleteTool(
     },
 )
 
-fun buildGoalModeSystemAddendum(state: ActiveGoalState): String = """
-<active-goal iteration="${state.iteration}" max_iterations="${state.maxIterations}">
-Active Objective: ${state.goal}
-- Continue making concrete progress toward this objective across turns until every requirement is verified.
-- When the objective is fully finished and verified against real tool output, call the `goal_complete` tool with a summary and verification notes.
-- If you are genuinely blocked on missing user input or credentials, use `ask_user` instead of guessing.
-</active-goal>
-""".trimIndent()
+fun buildGoalModeSystemAddendum(state: ActiveGoalState): String = buildString {
+    appendLine("<active-goal>")
+    appendLine("Objective: ${state.planTitle ?: state.goal}")
+    if (state.milestones.isEmpty()) {
+        appendLine("Step 1: Immediately call `goal_update` to write your own crisp goal title and 2-6 concrete, verifiable milestones for this objective.")
+    } else {
+        appendLine("Current Milestones (${state.completedMilestoneCount}/${state.totalMilestoneCount} done):")
+        state.milestones.forEach { m ->
+            val mark = if (m.done) "x" else " "
+            appendLine("- [$mark] ${m.title}")
+        }
+    }
+    appendLine("Rules:")
+    appendLine("- Work autonomously through the milestones in order, calling `goal_update` as you check off completed milestones.")
+    appendLine("- When every milestone is verified against real tool output, call `goal_complete` with a concise summary.")
+    appendLine("- If genuinely blocked on missing user input or credentials, use `ask_user` instead of guessing.")
+    append("</active-goal>")
+}
 
 /**
  * Parses `/loop <interval> <prompt>` syntax such as `30s check status`, `5m check build`, or `1h poll API`.

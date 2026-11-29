@@ -2,6 +2,7 @@ package me.rerere.rikkahub.ui.components.message
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -9,6 +10,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,7 +20,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -30,6 +33,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -48,6 +52,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -62,6 +67,8 @@ import kotlinx.serialization.json.put
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.hugeicons.HugeIcons
+import me.rerere.hugeicons.stroke.ArrowDown01
+import me.rerere.hugeicons.stroke.ArrowUp01
 import me.rerere.hugeicons.stroke.CheckmarkCircle02
 import me.rerere.hugeicons.stroke.FileEdit
 import me.rerere.rikkahub.R
@@ -90,7 +97,8 @@ private fun parsePlanDecision(answerRaw: String?): Pair<String?, String?> {
 /**
  * Antigravity-inspired interactive Plan Mode card styled with RikkaHub's native
  * [MaterialTheme.colorScheme], featuring a left-accented editorial summary callout,
- * spring-animated inline revision drawer, and a full Markdown Plan Viewer sheet.
+ * spring-animated inline revision drawer, and a draggable/expandable full-screen
+ * Markdown Plan Viewer sheet with proper IME keyboard inset handling.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -346,6 +354,15 @@ internal fun ChainOfThoughtScope.PlanApprovalToolStep(
         )
         var sheetFeedback by remember { mutableStateOf(revisionInput) }
         var showSheetFeedback by remember { mutableStateOf(false) }
+        var isFullScreen by remember { mutableStateOf(false) }
+        val targetHeightFraction by animateFloatAsState(
+            targetValue = if (isFullScreen || showSheetFeedback) 0.94f else 0.62f,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMediumLow,
+            ),
+            label = "plan_sheet_height",
+        )
 
         ModalBottomSheet(
             onDismissRequest = { showFullPlanSheet = false },
@@ -354,12 +371,33 @@ internal fun ChainOfThoughtScope.PlanApprovalToolStep(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .fillMaxHeight(targetHeightFraction)
+                    .imePadding()
+                    .navigationBarsPadding()
                     .padding(horizontal = 16.dp)
-                    .padding(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                    .padding(bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                // Draggable header: swipe up to expand to full screen, swipe down to collapse to half screen
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .pointerInput(Unit) {
+                            var dragDelta = 0f
+                            detectVerticalDragGestures(
+                                onDragStart = { dragDelta = 0f },
+                                onVerticalDrag = { _, dragAmount ->
+                                    dragDelta += dragAmount
+                                },
+                                onDragEnd = {
+                                    if (dragDelta < -36f) {
+                                        isFullScreen = true
+                                    } else if (dragDelta > 48f && isFullScreen) {
+                                        isFullScreen = false
+                                    }
+                                },
+                            )
+                        },
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
@@ -372,18 +410,32 @@ internal fun ChainOfThoughtScope.PlanApprovalToolStep(
                         Text(
                             text = plan.title,
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                     Spacer(Modifier.width(8.dp))
                     PlanStatusBadge(isPending = isPending, decision = decision)
+                    IconButton(
+                        onClick = { isFullScreen = !isFullScreen },
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (isFullScreen) HugeIcons.ArrowDown01 else HugeIcons.ArrowUp01,
+                            contentDescription = if (isFullScreen) "Collapse" else "Expand to full screen",
+                            modifier = Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
 
                 HorizontalDivider()
 
+                // Scrollable body takes remaining height so bottom buttons stay pinned cleanly above IME keyboard
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 460.dp)
+                        .weight(1f)
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
@@ -438,10 +490,12 @@ internal fun ChainOfThoughtScope.PlanApprovalToolStep(
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.End,
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 TextButton(onClick = { showSheetFeedback = false }) {
                                     Text(stringResource(R.string.common_cancel))
                                 }
+                                Spacer(Modifier.width(6.dp))
                                 Button(
                                     enabled = sheetFeedback.isNotBlank(),
                                     onClick = {
@@ -498,8 +552,8 @@ private fun PlanStatusBadge(
     val (labelRes, bgColor, fgColor) = when {
         isPending -> Triple(
             R.string.plan_status_awaiting,
-            MaterialTheme.colorScheme.tertiaryContainer,
-            MaterialTheme.colorScheme.onTertiaryContainer,
+            MaterialTheme.colorScheme.secondaryContainer,
+            MaterialTheme.colorScheme.onSecondaryContainer,
         )
         decision == "approved" -> Triple(
             R.string.plan_status_approved,

@@ -50,6 +50,8 @@ import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
@@ -610,7 +612,16 @@ private fun ChatPageContent(
                                 badge != null && badge.isSkill -> {
                                     val body = runCatching { skillManager.readSkillBody(badge.label) }.getOrNull()
                                     val expanded = actionRepository.expandSkillPrompt(badge.label, body, rawText)
-                                    listOf(UIMessagePart.Text(expanded)) + attachments
+                                    val meta = buildJsonObject {
+                                        put("rikkahub.action", buildJsonObject {
+                                            put("label", badge.label)
+                                            put("icon_key", "skill")
+                                            put("trigger", badge.trigger)
+                                            put("user_text", rawText)
+                                            put("is_skill", true)
+                                        })
+                                    }
+                                    listOf(UIMessagePart.Text(expanded, meta)) + attachments
                                 }
                                 badge != null -> {
                                     val action = badge.actionId?.let(actionRepository::findById)
@@ -674,7 +685,16 @@ private fun ChatPageContent(
                                                     actionRepository.setMode(conversation.id, it)
                                                 }
                                                 val expanded = actionRepository.expandActionPrompt(action, rawText)
-                                                listOf(UIMessagePart.Text(expanded)) + attachments
+                                                val meta = buildJsonObject {
+                                                    put("rikkahub.action", buildJsonObject {
+                                                        put("label", action.trigger)
+                                                        put("icon_key", action.iconKey)
+                                                        put("trigger", action.trigger)
+                                                        put("user_text", rawText)
+                                                        put("is_skill", false)
+                                                    })
+                                                }
+                                                listOf(UIMessagePart.Text(expanded, meta)) + attachments
                                             }
                                         }
                                     } else {
@@ -751,7 +771,16 @@ private fun ChatPageContent(
                                                 actionRepository.setMode(conversation.id, it)
                                             }
                                             val expanded = actionRepository.expandActionPrompt(action, arg)
-                                            listOf(UIMessagePart.Text(expanded)) + attachments
+                                            val meta = buildJsonObject {
+                                                put("rikkahub.action", buildJsonObject {
+                                                    put("label", action.trigger)
+                                                    put("icon_key", action.iconKey)
+                                                    put("trigger", action.trigger)
+                                                    put("user_text", arg)
+                                                    put("is_skill", false)
+                                                })
+                                            }
+                                            listOf(UIMessagePart.Text(expanded, meta)) + attachments
                                         }
                                     }
                                 }
