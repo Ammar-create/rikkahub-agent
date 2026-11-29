@@ -81,6 +81,66 @@ class ChatVM(
         chatService
             .getProcessingStatusFlow(_conversationId)
 
+    val btwState: StateFlow<me.rerere.rikkahub.data.actions.BtwHistoryState?> =
+        chatService
+            .getBtwStateFlow(_conversationId)
+            .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    fun askBtw(question: String) {
+        chatService.runBtwQuestion(_conversationId, question)
+    }
+
+    fun selectBtwIndex(index: Int) {
+        chatService.selectBtwIndex(_conversationId, index)
+    }
+
+    fun dismissBtw() {
+        chatService.dismissBtw(_conversationId)
+    }
+
+    val goalState: StateFlow<me.rerere.rikkahub.data.actions.ActiveGoalState?> =
+        chatService
+            .getGoalStateFlow(_conversationId)
+            .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    val loopState: StateFlow<me.rerere.rikkahub.data.actions.ActiveLoopState?> =
+        chatService
+            .getLoopStateFlow(_conversationId)
+            .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    fun startGoal(goal: String) {
+        chatService.startGoal(_conversationId, goal)
+    }
+
+    fun clearGoal() {
+        chatService.clearGoal(_conversationId)
+    }
+
+    fun startLoop(intervalMs: Long, intervalLabel: String, prompt: String) {
+        chatService.startLoop(_conversationId, intervalMs, intervalLabel, prompt)
+    }
+
+    fun clearLoop() {
+        chatService.clearLoop(_conversationId)
+    }
+
+    fun compactNow(focus: String? = null) {
+        chatService.compactNow(_conversationId, focus)
+    }
+
+    val swarmState: StateFlow<me.rerere.rikkahub.swarm.SwarmSessionState?> =
+        chatService
+            .getSwarmStateFlow(_conversationId)
+            .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    fun startSwarm(task: String) {
+        chatService.startSwarmTask(_conversationId, task)
+    }
+
+    fun stopSwarm() {
+        chatService.stopSwarm(_conversationId)
+    }
+
     val conversationJobs = chatService
         .getConversationJobs()
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())

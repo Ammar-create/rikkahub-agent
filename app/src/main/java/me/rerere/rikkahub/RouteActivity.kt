@@ -608,6 +608,10 @@ class RouteActivity : ComponentActivity() {
                                 PromptPage()
                             }
 
+                            entry<Screen.Actions> {
+                                me.rerere.rikkahub.ui.pages.extensions.actions.ActionsPage()
+                            }
+
                             entry<Screen.Skills> {
                                 SkillsPage()
                             }
@@ -885,6 +889,9 @@ sealed interface Screen : NavKey {
 
     @Serializable
     data object Prompts : Screen
+
+    @Serializable
+    data object Actions : Screen
 
     @Serializable
     data object Skills : Screen

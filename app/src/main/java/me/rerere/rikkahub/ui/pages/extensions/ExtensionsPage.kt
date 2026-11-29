@@ -69,6 +69,12 @@ fun ExtensionsPage() {
                         supportingContent = { Text(stringResource(R.string.extensions_page_prompts_desc)) },
                     )
                     item(
+                        onClick = { navController.navigate(Screen.Actions) },
+                        leadingContent = { Icon(HugeIcons.Zap, null) },
+                        headlineContent = { Text(stringResource(R.string.extensions_page_actions)) },
+                        supportingContent = { Text(stringResource(R.string.extensions_page_actions_desc)) },
+                    )
+                    item(
                         onClick = { navController.navigate(Screen.Skills) },
                         leadingContent = { Icon(HugeIcons.Puzzle, null) },
                         headlineContent = { Text(stringResource(R.string.extensions_page_agent_skills)) },

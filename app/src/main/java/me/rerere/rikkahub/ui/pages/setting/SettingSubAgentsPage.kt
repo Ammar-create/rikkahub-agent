@@ -72,7 +72,11 @@ import me.rerere.rikkahub.ui.components.ui.TagType
 import me.rerere.rikkahub.ui.hooks.useEditState
 import me.rerere.rikkahub.ui.theme.CustomColors
 import me.rerere.rikkahub.utils.plus
+import me.rerere.rikkahub.swarm.SwarmPreferences
+import me.rerere.rikkahub.swarm.SwarmRole
+import me.rerere.rikkahub.ui.components.ai.PixelBeeAvatar
 import org.koin.androidx.compose.koinViewModel
+import org.koin.compose.koinInject
 
 /**
  * #36: named sub-agent profiles - a name, description, custom system prompt and model,
@@ -84,6 +88,9 @@ import org.koin.androidx.compose.koinViewModel
 fun SettingSubAgentsPage(vm: SettingVM = koinViewModel()) {
     val settings by vm.settings.collectAsStateWithLifecycle()
     val profiles = settings.subAgents
+    val swarmPrefs: SwarmPreferences = koinInject()
+    val swarmConfig by swarmPrefs.config.collectAsStateWithLifecycle()
+    val swarmScope = rememberCoroutineScope()
     var expanded by rememberSaveable { mutableStateOf(true) }
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val editState = useEditState<SubAgentProfile> { edited ->
@@ -120,6 +127,88 @@ fun SettingSubAgentsPage(vm: SettingVM = koinViewModel()) {
                 contentPadding = innerPadding + PaddingValues(16.dp) + PaddingValues(bottom = 128.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                item("swarmModelsCard") {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        ),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                PixelBeeAvatar(role = SwarmRole.COORDINATOR, size = 28.dp)
+                                Column {
+                                    Text(
+                                        text = stringResource(R.string.swarm_models_section_title),
+                                        style = MaterialTheme.typography.titleMedium,
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.swarm_models_section_desc),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            FormItem(
+                                label = { Text(stringResource(R.string.swarm_model_orchestrator)) },
+                                description = { Text(stringResource(R.string.swarm_model_orchestrator_desc)) },
+                                content = {
+                                    ModelSelector(
+                                        modelId = swarmConfig.orchestratorModelId,
+                                        providers = settings.providers,
+                                        type = ModelType.CHAT,
+                                        allowClear = true,
+                                        onSelect = { model ->
+                                            val chosen = model.id.takeIf { model.modelId.isNotBlank() }
+                                            swarmScope.launch { swarmPrefs.setOrchestratorModel(chosen) }
+                                        },
+                                    )
+                                },
+                            )
+                            FormItem(
+                                label = { Text(stringResource(R.string.swarm_model_worker)) },
+                                description = { Text(stringResource(R.string.swarm_model_worker_desc)) },
+                                content = {
+                                    ModelSelector(
+                                        modelId = swarmConfig.workerModelId,
+                                        providers = settings.providers,
+                                        type = ModelType.CHAT,
+                                        allowClear = true,
+                                        onSelect = { model ->
+                                            val chosen = model.id.takeIf { model.modelId.isNotBlank() }
+                                            swarmScope.launch { swarmPrefs.setWorkerModel(chosen) }
+                                        },
+                                    )
+                                },
+                            )
+                            FormItem(
+                                label = { Text(stringResource(R.string.swarm_model_verifier)) },
+                                description = { Text(stringResource(R.string.swarm_model_verifier_desc)) },
+                                content = {
+                                    ModelSelector(
+                                        modelId = swarmConfig.verifierModelId,
+                                        providers = settings.providers,
+                                        type = ModelType.CHAT,
+                                        allowClear = true,
+                                        onSelect = { model ->
+                                            val chosen = model.id.takeIf { model.modelId.isNotBlank() }
+                                            swarmScope.launch { swarmPrefs.setVerifierModel(chosen) }
+                                        },
+                                    )
+                                },
+                            )
+                        }
+                    }
+                }
+
                 if (profiles.isEmpty()) {
                     item {
                         Column(

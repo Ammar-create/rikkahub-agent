@@ -3,6 +3,10 @@ package me.rerere.rikkahub.di
 import android.content.Context
 import me.rerere.rikkahub.data.files.FileFolders
 import me.rerere.rikkahub.data.files.FilesManager
+import me.rerere.rikkahub.data.actions.ActionRepository
+import me.rerere.rikkahub.data.actions.ArtifactRepository
+import me.rerere.rikkahub.swarm.SwarmCoordinator
+import me.rerere.rikkahub.swarm.SwarmPreferences
 import me.rerere.rikkahub.data.files.SkillManager
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.FavoriteRepository
@@ -82,5 +86,21 @@ val repositoryModule = module {
 
     single {
         SkillManager(get(), get())
+    }
+
+    single {
+        ActionRepository(get())
+    }
+
+    single {
+        ArtifactRepository(get())
+    }
+
+    single {
+        SwarmPreferences(get())
+    }
+
+    single {
+        SwarmCoordinator(get())
     }
 }

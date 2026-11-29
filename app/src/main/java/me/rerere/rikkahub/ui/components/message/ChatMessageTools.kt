@@ -141,6 +141,10 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
         AskUserToolStep(tool = tool, loading = loading, onToolAnswer = onToolAnswer)
         return
     }
+    if (tool.toolName == me.rerere.rikkahub.data.ai.tools.SUBMIT_PLAN_TOOL_NAME) {
+        PlanApprovalToolStep(tool = tool, loading = loading, onToolAnswer = onToolAnswer)
+        return
+    }
 
     val renderer = remember(tool.toolName) { ToolUIRegistry.resolve(tool.toolName) }
     val context = remember(tool, loading) {

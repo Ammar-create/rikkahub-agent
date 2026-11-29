@@ -71,7 +71,22 @@ import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.service.ChatError
 import me.rerere.rikkahub.ui.components.ai.ChatAttachmentPickerActions
+import me.rerere.rikkahub.data.actions.ActionKind
+import me.rerere.rikkahub.data.actions.ActionRepository
+import me.rerere.rikkahub.data.actions.AgentMode
+import me.rerere.rikkahub.data.files.SkillManager
+import me.rerere.rikkahub.data.actions.ArtifactKind
+import me.rerere.rikkahub.data.actions.ArtifactRepository
+import me.rerere.rikkahub.data.actions.ConversationArtifact
+import me.rerere.rikkahub.data.actions.parseLoopSpecification
+import me.rerere.rikkahub.ui.components.ai.ActiveGoalBanner
+import me.rerere.rikkahub.ui.components.ai.ActiveLoopBanner
+import me.rerere.rikkahub.ui.components.ai.ArtifactsVaultSheet
+import me.rerere.rikkahub.ui.components.ai.BtwOverlayCard
 import me.rerere.rikkahub.ui.components.ai.ChatInput
+import me.rerere.rikkahub.ui.components.ai.ContextBreakdownDialog
+import me.rerere.rikkahub.ui.components.ai.SwarmDashboardSheet
+import me.rerere.rikkahub.ui.components.ai.SwarmLiveBanner
 import me.rerere.rikkahub.ui.components.ai.FilesPicker
 import me.rerere.rikkahub.ui.components.ai.SearchMode
 import me.rerere.rikkahub.ui.components.ai.completion.WorkspaceCompletionProvider
@@ -330,7 +345,202 @@ private fun ChatPageContent(
             bottomBar = {
                 val messageQueue by vm.messageQueue.collectAsStateWithLifecycle()
                 val voiceState by vm.voiceSession.state.collectAsStateWithLifecycle()
+                val actionRepository: ActionRepository = koinInject()
+                val artifactRepository: ArtifactRepository = koinInject()
+                val skillManager: SkillManager = koinInject()
+                val actions by actionRepository.actions.collectAsStateWithLifecycle()
+                val artifacts by remember(conversation.id, artifactRepository) {
+                    artifactRepository.observeArtifacts(conversation.id)
+                }.collectAsStateWithLifecycle(initialValue = emptyList())
+                val agentMode by remember(conversation.id, actionRepository) {
+                    actionRepository.modeFlow(conversation.id)
+                }.collectAsStateWithLifecycle(initialValue = AgentMode.AUTO)
+                val installedSkills = remember(conversation.id) {
+                    runCatching { skillManager.listSkills() }.getOrDefault(emptyList())
+                }
+                var showContextDialog by remember { mutableStateOf(false) }
+                var showArtifactsSheet by remember { mutableStateOf(false) }
+                var artifactsInitialFilter by remember { mutableStateOf<ArtifactKind?>(null) }
+                var artifactsInitialItem by remember { mutableStateOf<ConversationArtifact?>(null) }
+                var showSwarmDashboard by remember { mutableStateOf(false) }
+                val btwState by vm.btwState.collectAsStateWithLifecycle()
+                val goalState by vm.goalState.collectAsStateWithLifecycle()
+                val loopState by vm.loopState.collectAsStateWithLifecycle()
+                val swarmState by vm.swarmState.collectAsStateWithLifecycle()
+
+                // Auto-capture submitted plans into the Artifacts Vault
+                LaunchedEffect(conversation.currentMessages) {
+                    val existingIds = artifacts.map { it.id }.toSet()
+                    conversation.currentMessages.forEach { msg ->
+                        msg.parts.filterIsInstance<UIMessagePart.Tool>()
+                            .filter { it.toolName == me.rerere.rikkahub.data.ai.tools.SUBMIT_PLAN_TOOL_NAME }
+                            .forEach { planTool ->
+                                val artifactId = "plan_${planTool.toolCallId}"
+                                if (artifactId !in existingIds) {
+                                    runCatching {
+                                        val obj = kotlinx.serialization.json.Json.parseToJsonElement(planTool.arguments)
+                                            as? kotlinx.serialization.json.JsonObject
+                                        val title = (obj?.get("title") as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()
+                                        val summary = (obj?.get("summary") as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()
+                                        val md = (obj?.get("plan_markdown") as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()
+                                        if (title.isNotBlank() && md.isNotBlank()) {
+                                            artifactRepository.saveArtifactAsync(
+                                                ConversationArtifact(
+                                                    id = artifactId,
+                                                    conversationId = conversation.id.toString(),
+                                                    title = title,
+                                                    kind = ArtifactKind.PLAN,
+                                                    summary = summary,
+                                                    contentMarkdown = md,
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                    }
+                }
+
+                if (showContextDialog) {
+                    ContextBreakdownDialog(
+                        messages = conversation.currentMessages,
+                        agentMode = agentMode,
+                        onDismiss = { showContextDialog = false },
+                    )
+                }
+
+                if (showArtifactsSheet) {
+                    ArtifactsVaultSheet(
+                        artifacts = artifacts,
+                        initialFilter = artifactsInitialFilter,
+                        initialArtifact = artifactsInitialItem,
+                        onDeleteArtifact = { id ->
+                            scope.launch { artifactRepository.deleteArtifact(id) }
+                        },
+                        onDismiss = {
+                            showArtifactsSheet = false
+                            artifactsInitialItem = null
+                        },
+                    )
+                }
+
+                if (showSwarmDashboard) {
+                    swarmState?.let { activeSwarm ->
+                        SwarmDashboardSheet(
+                            state = activeSwarm,
+                            onStopSwarm = { vm.stopSwarm() },
+                            onOpenConfig = { navController.navigate(Screen.SettingSubAgents) },
+                            onDismiss = { showSwarmDashboard = false },
+                        )
+                    }
+                }
+
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    SwarmLiveBanner(
+                        state = swarmState,
+                        onOpenBoard = { showSwarmDashboard = true },
+                        onStopSwarm = { vm.stopSwarm() },
+                    )
+                    ActiveGoalBanner(
+                        state = goalState,
+                        onClear = { vm.clearGoal() },
+                    )
+                    ActiveLoopBanner(
+                        state = loopState,
+                        onClear = { vm.clearLoop() },
+                    )
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = btwState != null,
+                        enter = androidx.compose.animation.slideInVertically(
+                            animationSpec = androidx.compose.animation.core.spring(
+                                dampingRatio = androidx.compose.animation.core.Spring.DampingRatioLowBouncy,
+                                stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
+                            )
+                        ) { it / 3 } + androidx.compose.animation.fadeIn(),
+                        exit = androidx.compose.animation.shrinkVertically() + androidx.compose.animation.fadeOut(),
+                    ) {
+                        btwState?.let { history ->
+                            BtwOverlayCard(
+                                history = history,
+                                onSelectIndex = { vm.selectBtwIndex(it) },
+                                onDismiss = { vm.dismissBtw() },
+                                onPromoteToChat = { q, a ->
+                                    vm.dismissBtw()
+                                    vm.handleMessageSend(
+                                        content = listOf(UIMessagePart.Text("(/btw) $q\n\nAnswer:\n$a")),
+                                        answer = false,
+                                    )
+                                },
+                            )
+                        }
+                    }
+
                 ChatInput(
+                    actions = actions,
+                    skills = installedSkills,
+                    agentMode = agentMode,
+                    onSelectAgentMode = { mode ->
+                        actionRepository.setMode(conversation.id, mode)
+                    },
+                    onInstantAction = { action ->
+                        when (action.kind) {
+                            ActionKind.CONTEXT -> showContextDialog = true
+                            ActionKind.ARTIFACTS -> {
+                                artifactsInitialFilter = null
+                                artifactsInitialItem = null
+                                showArtifactsSheet = true
+                            }
+                            else -> {}
+                        }
+                    },
+                    onSubCommandExecute = { parentTrigger, subId ->
+                        when (parentTrigger.lowercase()) {
+                            "goal" -> when (subId) {
+                                "clear" -> vm.clearGoal()
+                                "status" -> {
+                                    val g = goalState
+                                    toaster.show(
+                                        message = if (g != null) "Goal (${g.iteration}/${g.maxIterations}): ${g.goal}"
+                                        else "No active goal in this chat.",
+                                        type = ToastType.Normal,
+                                    )
+                                }
+                            }
+                            "loop" -> if (subId == "clear") vm.clearLoop()
+                            "artifacts", "artifact" -> {
+                                artifactsInitialFilter = if (subId == "all") null else ArtifactKind.fromWireValue(subId)
+                                artifactsInitialItem = null
+                                showArtifactsSheet = true
+                            }
+                            "plan" -> if (subId == "view") {
+                                val latest = artifactRepository.latestPlan(conversation.id)
+                                if (latest != null) {
+                                    artifactsInitialFilter = ArtifactKind.PLAN
+                                    artifactsInitialItem = latest
+                                    showArtifactsSheet = true
+                                } else {
+                                    toaster.show("No saved plan in this chat yet.", type = ToastType.Normal)
+                                }
+                            }
+                            "swarm", "teamwork" -> when (subId) {
+                                "config" -> navController.navigate(Screen.SettingSubAgents)
+                                "board" -> {
+                                    if (swarmState != null) {
+                                        showSwarmDashboard = true
+                                    } else {
+                                        toaster.show("No swarm in this chat yet. Run /swarm <task> to start one.", type = ToastType.Normal)
+                                    }
+                                }
+                                "stop" -> {
+                                    if (swarmState?.isLive == true) {
+                                        vm.stopSwarm()
+                                    } else {
+                                        toaster.show("No active swarm running.", type = ToastType.Normal)
+                                    }
+                                }
+                            }
+                        }
+                    },
                     onStartVoiceMode = onStartVoiceMode,
                     voiceState = voiceState,
                     onStopVoiceMode = vm.voiceSession::stop,
@@ -392,10 +602,166 @@ private fun ChatPageContent(
                                 messageId = inputState.editingMessage!!,
                             )
                         } else {
-                            vm.handleMessageSend(inputState.getContents())
-                            scope.launch {
-                                delay(100.milliseconds)
-                                chatListState.requestScrollToItem(conversation.currentMessages.size + 5)
+                            val rawText = inputState.textContent.text.toString().trim()
+                            val badge = inputState.selectedBadge
+                            val attachments = inputState.messageContent
+                            val resolvedParts: List<UIMessagePart>? = when {
+                                badge != null && badge.isSkill -> {
+                                    val body = runCatching { skillManager.readSkillBody(badge.label) }.getOrNull()
+                                    val expanded = actionRepository.expandSkillPrompt(badge.label, body, rawText)
+                                    listOf(UIMessagePart.Text(expanded)) + attachments
+                                }
+                                badge != null -> {
+                                    val action = badge.actionId?.let(actionRepository::findById)
+                                        ?: actionRepository.findByTrigger(badge.trigger)
+                                    if (action != null) {
+                                        when (action.kind) {
+                                            ActionKind.CONTEXT -> {
+                                                showContextDialog = true
+                                                null
+                                            }
+                                            ActionKind.BTW -> {
+                                                if (rawText.isNotBlank()) vm.askBtw(rawText)
+                                                null
+                                            }
+                                            ActionKind.ARTIFACTS -> {
+                                                artifactsInitialFilter = null
+                                                artifactsInitialItem = null
+                                                showArtifactsSheet = true
+                                                null
+                                            }
+                                            ActionKind.GOAL -> {
+                                                if (rawText.equals("clear", ignoreCase = true)) {
+                                                    vm.clearGoal()
+                                                } else if (rawText.isNotBlank()) {
+                                                    vm.startGoal(rawText)
+                                                }
+                                                null
+                                            }
+                                            ActionKind.LOOP -> {
+                                                if (rawText.equals("clear", ignoreCase = true)) {
+                                                    vm.clearLoop()
+                                                } else {
+                                                    val parsed = parseLoopSpecification(rawText)
+                                                    if (parsed != null) {
+                                                        vm.startLoop(parsed.first, parsed.second, parsed.third)
+                                                    } else {
+                                                        toaster.show("Use format: 5m check build status", type = ToastType.Error)
+                                                    }
+                                                }
+                                                null
+                                            }
+                                            ActionKind.COMPACT -> {
+                                                vm.compactNow(rawText.takeIf { it.isNotBlank() })
+                                                null
+                                            }
+                                            ActionKind.SWARM -> {
+                                                when {
+                                                    rawText.equals("board", true) || rawText.equals("dashboard", true) -> {
+                                                        if (swarmState != null) showSwarmDashboard = true
+                                                    }
+                                                    rawText.equals("config", true) || rawText.equals("models", true) -> {
+                                                        navController.navigate(Screen.SettingSubAgents)
+                                                    }
+                                                    rawText.equals("stop", true) -> vm.stopSwarm()
+                                                    rawText.isNotBlank() -> vm.startSwarm(rawText.removePrefix("run ").trim())
+                                                }
+                                                null
+                                            }
+                                            else -> {
+                                                action.targetMode?.let { AgentMode.fromId(it) }?.let {
+                                                    actionRepository.setMode(conversation.id, it)
+                                                }
+                                                val expanded = actionRepository.expandActionPrompt(action, rawText)
+                                                listOf(UIMessagePart.Text(expanded)) + attachments
+                                            }
+                                        }
+                                    } else {
+                                        inputState.getContents()
+                                    }
+                                }
+                                rawText.startsWith("/") -> {
+                                    val parts = rawText.substring(1).split(Regex("\\s+"), limit = 2)
+                                    val cmd = parts.getOrNull(0).orEmpty()
+                                    val arg = parts.getOrNull(1).orEmpty()
+                                    val action = actionRepository.findByTrigger(cmd)
+                                    when {
+                                        action == null -> inputState.getContents()
+                                        action.kind == ActionKind.CONTEXT -> {
+                                            showContextDialog = true
+                                            null
+                                        }
+                                        action.kind == ActionKind.MODE_PICKER -> {
+                                            AgentMode.fromId(arg)?.let {
+                                                actionRepository.setMode(conversation.id, it)
+                                            }
+                                            null
+                                        }
+                                        action.kind == ActionKind.BTW -> {
+                                            if (arg.isNotBlank()) vm.askBtw(arg)
+                                            null
+                                        }
+                                        action.kind == ActionKind.ARTIFACTS -> {
+                                            artifactsInitialFilter = arg.takeIf { it.isNotBlank() && !it.equals("all", true) }
+                                                ?.let(ArtifactKind::fromWireValue)
+                                            artifactsInitialItem = null
+                                            showArtifactsSheet = true
+                                            null
+                                        }
+                                        action.kind == ActionKind.GOAL -> {
+                                            when {
+                                                arg.equals("clear", ignoreCase = true) -> vm.clearGoal()
+                                                arg.isNotBlank() -> vm.startGoal(arg.removePrefix("set ").trim())
+                                            }
+                                            null
+                                        }
+                                        action.kind == ActionKind.LOOP -> {
+                                            if (arg.equals("clear", ignoreCase = true)) {
+                                                vm.clearLoop()
+                                            } else {
+                                                val parsed = parseLoopSpecification(arg.removePrefix("start ").trim())
+                                                if (parsed != null) {
+                                                    vm.startLoop(parsed.first, parsed.second, parsed.third)
+                                                } else {
+                                                    toaster.show("Use format: /loop 5m check build status", type = ToastType.Error)
+                                                }
+                                            }
+                                            null
+                                        }
+                                        action.kind == ActionKind.COMPACT -> {
+                                            vm.compactNow(arg.takeIf { it.isNotBlank() })
+                                            null
+                                        }
+                                        action.kind == ActionKind.SWARM -> {
+                                            when {
+                                                arg.equals("board", true) || arg.equals("dashboard", true) -> {
+                                                    if (swarmState != null) showSwarmDashboard = true
+                                                }
+                                                arg.equals("config", true) || arg.equals("models", true) -> {
+                                                    navController.navigate(Screen.SettingSubAgents)
+                                                }
+                                                arg.equals("stop", true) -> vm.stopSwarm()
+                                                arg.isNotBlank() -> vm.startSwarm(arg.removePrefix("run ").trim())
+                                            }
+                                            null
+                                        }
+                                        else -> {
+                                            action.targetMode?.let { AgentMode.fromId(it) }?.let {
+                                                actionRepository.setMode(conversation.id, it)
+                                            }
+                                            val expanded = actionRepository.expandActionPrompt(action, arg)
+                                            listOf(UIMessagePart.Text(expanded)) + attachments
+                                        }
+                                    }
+                                }
+                                else -> inputState.getContents()
+                            }
+                            if (resolvedParts != null) {
+                                vm.handleMessageSend(resolvedParts)
+                                scope.launch {
+                                    delay(100.milliseconds)
+                                    chatListState.requestScrollToItem(conversation.currentMessages.size + 5)
+                                }
                             }
                         }
                         inputState.clearInput()
@@ -441,6 +807,7 @@ private fun ChatPageContent(
                         showFilesSheet = true
                     },
                 )
+                }
             },
             containerColor = Color.Transparent,
         ) { innerPadding ->
@@ -509,6 +876,13 @@ private fun ChatPageContent(
                     vm.handleToolApproval(toolCallId, approved, reason, scope, toolName)
                 },
                 onToolAnswer = { toolCallId, answer ->
+                    if (answer.contains("\"switch_to_build\":true")) {
+                        runCatching {
+                            org.koin.java.KoinJavaComponent.getKoin()
+                                .get<ActionRepository>()
+                                .setMode(conversation.id, AgentMode.BUILD)
+                        }
+                    }
                     vm.handleToolAnswer(toolCallId, answer)
                 },
                 onRerunTool = { toolCallId ->

@@ -95,7 +95,12 @@ import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.getCurrentAssistant
 import me.rerere.rikkahub.data.datastore.getCurrentChatModel
 import me.rerere.rikkahub.data.datastore.getQuickMessagesOfAssistant
+import me.rerere.rikkahub.data.actions.ActionKind
+import me.rerere.rikkahub.data.actions.AgentAction
+import me.rerere.rikkahub.data.actions.AgentMode
+import me.rerere.rikkahub.data.actions.SelectedComposerBadge
 import me.rerere.rikkahub.data.files.FilesManager
+import me.rerere.rikkahub.data.files.SkillMetadata
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.QuickMessage
 import me.rerere.rikkahub.service.MessageQueueState
@@ -144,6 +149,12 @@ fun ChatInput(
     onStartVoiceMode: (() -> Unit)? = null,
     voiceState: VoiceSessionState = VoiceSessionState(),
     onStopVoiceMode: () -> Unit = {},
+    actions: List<AgentAction> = emptyList(),
+    skills: List<SkillMetadata> = emptyList(),
+    agentMode: AgentMode = AgentMode.AUTO,
+    onSelectAgentMode: (AgentMode) -> Unit = {},
+    onInstantAction: (AgentAction) -> Unit = {},
+    onSubCommandExecute: (parentTrigger: String, subId: String) -> Unit = { _, _ -> },
 ) {
     val toaster = LocalToaster.current
     val assistant = settings.getCurrentAssistant()
@@ -260,6 +271,12 @@ fun ChatInput(
                     TextInputRow(
                         state = state,
                         completionProviders = completionProviders,
+                        actions = actions,
+                        skills = skills,
+                        agentMode = agentMode,
+                        onSelectAgentMode = onSelectAgentMode,
+                        onInstantAction = onInstantAction,
+                        onSubCommandExecute = onSubCommandExecute,
                         onSendMessage = { sendMessage() },
                     )
 
@@ -281,6 +298,13 @@ fun ChatInput(
                                 state = modelListState,
                                 onlyIcon = true,
                                 modifier = Modifier,
+                            )
+
+                            // Antigravity-style persistent Mode pill (Auto / Plan / Build)
+                            ComposerModePill(
+                                mode = agentMode,
+                                onSelectMode = onSelectAgentMode,
+                                modifier = Modifier.align(Alignment.CenterVertically),
                             )
 
                             // Search
@@ -454,6 +478,12 @@ private fun ActionIconButton(
 private fun TextInputRow(
     state: ChatInputState,
     completionProviders: List<ChatCompletionProvider>,
+    actions: List<AgentAction>,
+    skills: List<SkillMetadata>,
+    agentMode: AgentMode,
+    onSelectAgentMode: (AgentMode) -> Unit,
+    onInstantAction: (AgentAction) -> Unit,
+    onSubCommandExecute: (parentTrigger: String, subId: String) -> Unit,
     onSendMessage: () -> Unit,
 ) {
     val settings = LocalSettings.current
@@ -532,14 +562,150 @@ private fun TextInputRow(
             }
         }
 
-        completionList?.takeIf { it.items.isNotEmpty() }?.let { list ->
-            CompletionPopup(
-                completionList = list,
-                onItemClick = { item ->
-                    state.applyCompletion(list.replacementRange, item)
-                    completionList = null
-                },
-            )
+        val rawText = state.textContent.text.toString()
+        val slashState = remember(rawText, state.selectedBadge, actions) {
+            if (state.selectedBadge != null || !rawText.startsWith("/")) {
+                null
+            } else {
+                val afterSlash = rawText.substring(1)
+                val spaceIdx = afterSlash.indexOf(' ')
+                if (spaceIdx > 0 && !afterSlash.contains('\n')) {
+                    val cmd = afterSlash.substring(0, spaceIdx)
+                    val subQuery = afterSlash.substring(spaceIdx + 1)
+                    when (cmd.lowercase()) {
+                        "mode" -> ActionPopupMode.ModeSubMenu to subQuery
+                        "skill" -> ActionPopupMode.SkillSubMenu to subQuery
+                        else -> subCommandsForTrigger(cmd)?.let { (title, items) ->
+                            // Only stay in submenu while user hasn't typed a second space (args)
+                            if (!subQuery.contains(' ')) {
+                                ActionPopupMode.SubCommandMenu(cmd.lowercase(), title, items) to subQuery
+                            } else {
+                                null
+                            }
+                        }
+                    }
+                } else if (!afterSlash.contains(' ') && !afterSlash.contains('\n')) {
+                    ActionPopupMode.Root to afterSlash
+                } else {
+                    null
+                }
+            }
+        }
+
+        androidx.compose.animation.AnimatedVisibility(
+            visible = slashState != null && actions.isNotEmpty(),
+            enter = androidx.compose.animation.expandVertically(
+                animationSpec = androidx.compose.animation.core.spring(
+                    dampingRatio = androidx.compose.animation.core.Spring.DampingRatioLowBouncy,
+                    stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
+                )
+            ) + androidx.compose.animation.fadeIn(),
+            exit = androidx.compose.animation.shrinkVertically(
+                animationSpec = androidx.compose.animation.core.spring(
+                    stiffness = androidx.compose.animation.core.Spring.StiffnessMedium,
+                )
+            ) + androidx.compose.animation.fadeOut(),
+        ) {
+            slashState?.let { (popupMode, query) ->
+                AntigravityActionPopup(
+                    popupMode = popupMode,
+                    query = query,
+                    actions = actions,
+                    skills = skills,
+                    currentAgentMode = agentMode,
+                    onActionClick = { action ->
+                        when (action.kind) {
+                            ActionKind.MODE_PICKER -> state.setMessageText("/mode ")
+                            ActionKind.SKILL_PICKER -> state.setMessageText("/skill ")
+                            ActionKind.CONTEXT -> {
+                                state.setMessageText("")
+                                onInstantAction(action)
+                            }
+                            ActionKind.SWARM,
+                            ActionKind.GOAL,
+                            ActionKind.LOOP,
+                            ActionKind.ARTIFACTS,
+                            ActionKind.PLAN -> {
+                                state.setMessageText("/${action.trigger} ")
+                            }
+                            else -> {
+                                action.targetMode?.let { AgentMode.fromId(it) }?.let(onSelectAgentMode)
+                                state.selectedBadge = SelectedComposerBadge(
+                                    trigger = action.trigger,
+                                    label = action.trigger,
+                                    iconKey = action.iconKey,
+                                    isSkill = false,
+                                    actionId = action.id,
+                                )
+                                state.setMessageText("")
+                            }
+                        }
+                    },
+                    onSelectMode = { mode ->
+                        onSelectAgentMode(mode)
+                        state.setMessageText("")
+                    },
+                    onSelectSkill = { skill ->
+                        state.selectedBadge = SelectedComposerBadge(
+                            trigger = skill.name,
+                            label = skill.name,
+                            iconKey = "skill",
+                            isSkill = true,
+                            actionId = null,
+                        )
+                        state.setMessageText("")
+                    },
+                    onSelectSubCommand = { parentTrigger, sub ->
+                        if (sub.expectsArgs) {
+                            if (parentTrigger == "plan") onSelectAgentMode(AgentMode.PLAN)
+                            state.selectedBadge = SelectedComposerBadge(
+                                trigger = parentTrigger,
+                                label = "$parentTrigger · ${sub.label}",
+                                iconKey = sub.iconKey,
+                                isSkill = false,
+                                actionId = actions.firstOrNull { it.matchesExactTrigger(parentTrigger) }?.id,
+                            )
+                            state.setMessageText("")
+                        } else {
+                            state.setMessageText("")
+                            onSubCommandExecute(parentTrigger, sub.id)
+                        }
+                    },
+                    onBackToRoot = {
+                        state.setMessageText("/")
+                    },
+                )
+            }
+        }
+
+        if (slashState == null) {
+            completionList?.takeIf { it.items.isNotEmpty() }?.let { list ->
+                CompletionPopup(
+                    completionList = list,
+                    onItemClick = { item ->
+                        state.applyCompletion(list.replacementRange, item)
+                        completionList = null
+                    },
+                )
+            }
+        }
+
+        androidx.compose.animation.AnimatedVisibility(
+            visible = state.selectedBadge != null,
+            enter = androidx.compose.animation.expandVertically(
+                animationSpec = androidx.compose.animation.core.spring(
+                    dampingRatio = androidx.compose.animation.core.Spring.DampingRatioLowBouncy,
+                    stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
+                )
+            ) + androidx.compose.animation.fadeIn(),
+            exit = androidx.compose.animation.shrinkVertically() + androidx.compose.animation.fadeOut(),
+        ) {
+            state.selectedBadge?.let { badge ->
+                InlineActionBadge(
+                    badge = badge,
+                    onRemove = { state.selectedBadge = null },
+                )
+            }
         }
 
         TextField(

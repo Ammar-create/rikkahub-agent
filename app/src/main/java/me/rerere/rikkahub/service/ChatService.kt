@@ -83,6 +83,24 @@ import me.rerere.rikkahub.data.ai.tools.InvalidMcpServerNamesException
 import me.rerere.rikkahub.data.ai.tools.LocalTools
 import me.rerere.rikkahub.data.ai.tools.createSearchTools
 import me.rerere.rikkahub.data.ai.tools.createSkillTools
+import me.rerere.rikkahub.data.actions.ActionRepository
+import me.rerere.rikkahub.data.actions.ActiveGoalState
+import me.rerere.rikkahub.data.actions.ActiveLoopState
+import me.rerere.rikkahub.data.actions.AgentMode
+import me.rerere.rikkahub.data.actions.ArtifactRepository
+import me.rerere.rikkahub.data.actions.GOAL_COMPLETE_TOOL_NAME
+import me.rerere.rikkahub.data.actions.SAVE_ARTIFACT_TOOL_NAME
+import me.rerere.rikkahub.data.actions.buildGoalModeSystemAddendum
+import me.rerere.rikkahub.data.actions.createGoalCompleteTool
+import me.rerere.rikkahub.data.actions.createSaveArtifactTool
+import me.rerere.rikkahub.data.actions.BtwHistoryState
+import me.rerere.rikkahub.swarm.SwarmCoordinator
+import me.rerere.rikkahub.swarm.SwarmSessionState
+import me.rerere.rikkahub.data.actions.BtwOverlayState
+import me.rerere.rikkahub.data.ai.tools.PLAN_MODE_BLOCKED_TOOL_NAMES
+import me.rerere.rikkahub.data.ai.tools.SUBMIT_PLAN_TOOL_NAME
+import me.rerere.rikkahub.data.ai.tools.buildPlanModeSystemAddendum
+import me.rerere.rikkahub.data.ai.tools.createSubmitPlanTool
 import me.rerere.rikkahub.data.ai.tools.createWorkspaceTools
 import me.rerere.rikkahub.data.ai.tools.shouldUseExternalWebSearch
 import me.rerere.rikkahub.data.preferences.isWorkspaceToolName
@@ -482,6 +500,11 @@ class ChatService(
      * different conversationIds can never share a slot.
      */
     private val conversationNotificationSequence = ConcurrentHashMap<Uuid, Int>()
+    private val btwStates = MutableStateFlow<Map<Uuid, BtwHistoryState>>(emptyMap())
+    private val btwJobs = ConcurrentHashMap<Uuid, Job>()
+    private val goalStates = MutableStateFlow<Map<Uuid, ActiveGoalState>>(emptyMap())
+    private val loopStates = MutableStateFlow<Map<Uuid, ActiveLoopState>>(emptyMap())
+    private val loopJobs = ConcurrentHashMap<Uuid, Job>()
     private val nextConversationNotificationSequence = AtomicInteger(0)
 
     private fun notificationSequenceFor(conversationId: Uuid): Int =
@@ -807,6 +830,260 @@ class ChatService(
                 Log.w(TAG, "Failed to clean queued attachments", e)
             }
         }
+    }
+
+    // ---- Ephemeral /btw side-question engine (parallel, read-only, zero history pollution) ----
+
+    fun getBtwStateFlow(conversationId: Uuid): Flow<BtwHistoryState?> =
+        btwStates.map { it[conversationId] }.distinctUntilChanged()
+
+    fun selectBtwIndex(conversationId: Uuid, index: Int) {
+        btwStates.update { map ->
+            val current = map[conversationId] ?: return@update map
+            if (current.items.isEmpty()) return@update map
+            map + (conversationId to current.copy(
+                currentIndex = index.coerceIn(0, current.items.lastIndex),
+            ))
+        }
+    }
+
+    fun dismissBtw(conversationId: Uuid) {
+        btwJobs.remove(conversationId)?.cancel()
+        btwStates.update { it - conversationId }
+    }
+
+    fun runBtwQuestion(conversationId: Uuid, question: String) {
+        val trimmed = question.trim()
+        if (trimmed.isEmpty()) return
+        btwJobs.remove(conversationId)?.cancel()
+        var targetIndex = 0
+        btwStates.update { map ->
+            val existing = map[conversationId]?.items.orEmpty()
+            val updatedItems = existing + BtwOverlayState(question = trimmed, isStreaming = true)
+            targetIndex = updatedItems.lastIndex
+            map + (conversationId to BtwHistoryState(items = updatedItems, currentIndex = targetIndex))
+        }
+
+        val job = appScope.launch(Dispatchers.IO) {
+            try {
+                val settings = settingsStore.settingsFlow.first()
+                val conversation = getConversationFlow(conversationId).value
+                val assistant = settings.getAssistantById(conversation.assistantId)
+                    ?: settings.getCurrentAssistant()
+                val model = settings.findModelById(
+                    conversation.chatModelId ?: assistant.chatModelId ?: settings.chatModelId
+                ) ?: error("No chat model configured")
+
+                val snapshotMessages = conversation.currentMessages + UIMessage.user(trimmed)
+                val btwAddendum = buildString {
+                    appendLine("<btw-side-question>")
+                    appendLine("The user is asking a quick ephemeral side question (/btw) without interrupting or modifying the main conversation.")
+                    appendLine("Answer directly, concisely, and accurately based on the conversation context above.")
+                    appendLine("Do not claim to execute tools or modify files — this is a strictly read-only side channel.")
+                    append("</btw-side-question>")
+                }
+
+                generationLoop.generateText(
+                    settings = settings,
+                    model = model,
+                    messages = snapshotMessages,
+                    assistant = assistant,
+                    tools = emptyList(),
+                    maxSteps = 1,
+                    systemAddendum = btwAddendum,
+                    conversationSystemPrompt = conversation.customSystemPrompt,
+                    conversationId = conversationId,
+                ).collect { chunk ->
+                    if (chunk is GenerationChunk.Messages) {
+                        val replyText = chunk.messages.lastOrNull()
+                            ?.parts
+                            ?.filterIsInstance<UIMessagePart.Text>()
+                            ?.joinToString("\n") { it.text }
+                            .orEmpty()
+                        btwStates.update { map ->
+                            val hist = map[conversationId] ?: return@update map
+                            if (targetIndex !in hist.items.indices) return@update map
+                            val updated = hist.items.toMutableList()
+                            updated[targetIndex] = updated[targetIndex].copy(answer = replyText, isStreaming = true)
+                            map + (conversationId to hist.copy(items = updated))
+                        }
+                    }
+                }
+
+                btwStates.update { map ->
+                    val hist = map[conversationId] ?: return@update map
+                    if (targetIndex !in hist.items.indices) return@update map
+                    val updated = hist.items.toMutableList()
+                    updated[targetIndex] = updated[targetIndex].copy(isStreaming = false)
+                    map + (conversationId to hist.copy(items = updated))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Log.w(TAG, "runBtwQuestion failed for $conversationId", e)
+                btwStates.update { map ->
+                    val hist = map[conversationId] ?: return@update map
+                    if (targetIndex !in hist.items.indices) return@update map
+                    val updated = hist.items.toMutableList()
+                    updated[targetIndex] = updated[targetIndex].copy(
+                        isStreaming = false,
+                        error = e.message ?: "Failed to answer /btw question",
+                    )
+                    map + (conversationId to hist.copy(items = updated))
+                }
+            } finally {
+                btwJobs.remove(conversationId, coroutineContext[Job])
+            }
+        }
+        btwJobs[conversationId] = job
+    }
+
+    // ---- Autonomous /goal loop, /loop interval runner, and /compact engine ----
+
+    fun getGoalStateFlow(conversationId: Uuid): Flow<ActiveGoalState?> =
+        goalStates.map { it[conversationId] }.distinctUntilChanged()
+
+    fun startGoal(conversationId: Uuid, goal: String, maxIterations: Int = 12) {
+        val trimmed = goal.trim()
+        if (trimmed.isEmpty()) return
+        val initial = ActiveGoalState(goal = trimmed, iteration = 1, maxIterations = maxIterations)
+        goalStates.update { it + (conversationId to initial) }
+        sendMessage(
+            conversationId = conversationId,
+            content = listOf(
+                UIMessagePart.Text(
+                    "Active /goal started:\n$trimmed\n\nWork autonomously until every requirement is verified, then call `goal_complete`."
+                )
+            ),
+            answer = true,
+        )
+    }
+
+    fun clearGoal(conversationId: Uuid) {
+        goalStates.update { it - conversationId }
+    }
+
+    fun getLoopStateFlow(conversationId: Uuid): Flow<ActiveLoopState?> =
+        loopStates.map { it[conversationId] }.distinctUntilChanged()
+
+    fun startLoop(conversationId: Uuid, intervalMs: Long, intervalLabel: String, prompt: String) {
+        val trimmed = prompt.trim()
+        if (trimmed.isEmpty()) return
+        clearLoop(conversationId)
+        val initial = ActiveLoopState(
+            intervalMs = intervalMs,
+            intervalLabel = intervalLabel,
+            prompt = trimmed,
+            runCount = 0,
+            nextRunAtMs = System.currentTimeMillis(),
+        )
+        loopStates.update { it + (conversationId to initial) }
+        val job = appScope.launch {
+            while (true) {
+                val current = loopStates.value[conversationId] ?: break
+                val session = sessions[conversationId]
+                val isBusy = session?.getJob() != null ||
+                    session?.messageQueue?.state?.value?.messages?.isNotEmpty() == true ||
+                    session?.state?.value?.currentMessages?.any { msg ->
+                        msg.parts.any { it is UIMessagePart.Tool && it.isPending }
+                    } == true
+                if (!isBusy) {
+                    val nextCount = current.runCount + 1
+                    loopStates.update {
+                        it + (conversationId to current.copy(
+                            runCount = nextCount,
+                            nextRunAtMs = System.currentTimeMillis() + intervalMs,
+                        ))
+                    }
+                    sendMessage(
+                        conversationId = conversationId,
+                        content = listOf(UIMessagePart.Text("[/loop every $intervalLabel · run #$nextCount]\n$trimmed")),
+                        answer = true,
+                    )
+                }
+                delay(intervalMs)
+            }
+        }
+        loopJobs[conversationId] = job
+    }
+
+    fun clearLoop(conversationId: Uuid) {
+        loopJobs.remove(conversationId)?.cancel()
+        loopStates.update { it - conversationId }
+    }
+
+    fun compactNow(conversationId: Uuid, @Suppress("UNUSED_PARAMETER") focus: String? = null) {
+        appScope.launch(Dispatchers.IO) {
+            val session = getOrCreateSession(conversationId)
+            val settings = settingsStore.settingsFlow.first()
+            val conversation = getConversationFlow(conversationId).value
+            val assistant = settings.getAssistantById(conversation.assistantId)
+                ?: settings.getCurrentAssistant()
+            val model = settings.findModelById(
+                conversation.chatModelId ?: assistant.chatModelId ?: settings.chatModelId
+            ) ?: return@launch
+
+            session.processingStatus.value = context.getString(R.string.chat_page_compressing)
+            try {
+                compactionMutexFor(conversationId).withLock {
+                    val latestConversation = getConversationFlow(conversationId).value
+                    val currentView = loadCompactedMessageView(latestConversation)
+                    if (
+                        currentView.compaction != null &&
+                        currentView.rawTailStartIndex >= latestConversation.messageNodes.size
+                    ) {
+                        Log.i(TAG, "Manual /compact skipped: no new raw messages after existing summary")
+                        return@withLock
+                    }
+                    val targetTokens = settings.getContextCompactionTargetTokens(
+                        compactionContextLength(settings, model),
+                    )
+                    var created: ConversationCompaction? = null
+                    recordAutoCompactionIfCreated(
+                        createAutomaticCompaction(
+                            conversation = latestConversation,
+                            currentView = currentView,
+                            settings = settings,
+                            targetTokens = targetTokens,
+                            keepRecentToolCalls = settings.autoCompactionKeepRecentToolCalls,
+                        )
+                    ) { created = it }
+                    if (created == null) {
+                        Log.i(TAG, "Manual /compact produced no new compaction for $conversationId")
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Log.w(TAG, "Manual /compact failed for $conversationId", e)
+            } finally {
+                session.processingStatus.value = null
+            }
+        }
+    }
+
+    // ---- Antigravity /swarm multi-agent coordinator hooks ----
+
+    private fun swarmCoordinatorOrNull(): SwarmCoordinator? =
+        runCatching { org.koin.java.KoinJavaComponent.getKoin().get<SwarmCoordinator>() }.getOrNull()
+
+    fun getSwarmStateFlow(conversationId: Uuid): Flow<SwarmSessionState?> =
+        swarmCoordinatorOrNull()?.observeSwarm(conversationId) ?: kotlinx.coroutines.flow.flowOf(null)
+
+    fun startSwarmTask(conversationId: Uuid, task: String) {
+        val trimmed = task.trim()
+        if (trimmed.isEmpty()) return
+        val assistantId = getConversationFlow(conversationId).value.assistantId.toString()
+        swarmCoordinatorOrNull()?.registerParentAssistant(conversationId, assistantId)
+        sendMessage(
+            conversationId = conversationId,
+            content = listOf(UIMessagePart.Text(SwarmCoordinator.buildCoordinatorPrompt(trimmed))),
+            answer = true,
+        )
+    }
+
+    fun stopSwarm(conversationId: Uuid) {
+        swarmCoordinatorOrNull()?.stopSwarm(conversationId)
     }
 
     fun resumeMessageQueue(conversationId: Uuid) {
@@ -1489,6 +1766,49 @@ class ChatService(
                 )
             )
         }
+    }.let { assembled ->
+        applyPlanModeTools(conversationId, assembled)
+    }
+
+    private fun isPlanModeActive(conversationId: Uuid): Boolean =
+        runCatching {
+            org.koin.java.KoinJavaComponent.getKoin().get<ActionRepository>().currentMode(conversationId) == AgentMode.PLAN
+        }.getOrDefault(false)
+
+    private fun applyPlanModeTools(conversationId: Uuid, tools: List<Tool>): List<Tool> {
+        var result = if (isPlanModeActive(conversationId)) {
+            val filtered = tools.filterNot { it.name in PLAN_MODE_BLOCKED_TOOL_NAMES }
+            if (filtered.any { it.name == SUBMIT_PLAN_TOOL_NAME }) filtered else filtered + createSubmitPlanTool()
+        } else {
+            tools
+        }
+        val isHeadless = me.rerere.rikkahub.data.ai.tools.HeadlessConversations.isHeadless(conversationId)
+        if (!isHeadless) {
+            if (result.none { it.name == SAVE_ARTIFACT_TOOL_NAME }) {
+                val artifactRepo = runCatching {
+                    org.koin.java.KoinJavaComponent.getKoin().get<ArtifactRepository>()
+                }.getOrNull()
+                if (artifactRepo != null) {
+                    result = result + createSaveArtifactTool(conversationId, artifactRepo)
+                }
+            }
+            val swarm = swarmCoordinatorOrNull()
+            if (swarm != null && result.none { it.name == "swarm_create" }) {
+                swarm.registerParentAssistant(conversationId, getConversationFlow(conversationId).value.assistantId.toString())
+                result = result + swarm.createSwarmTools(conversationId)
+            }
+        }
+        val activeGoal = goalStates.value[conversationId]
+        if (activeGoal != null && !activeGoal.completed && result.none { it.name == GOAL_COMPLETE_TOOL_NAME }) {
+            result = result + createGoalCompleteTool { summary, verification ->
+                val fullSummary = if (!verification.isNullOrBlank()) "$summary ($verification)" else summary
+                goalStates.update { map ->
+                    val current = map[conversationId] ?: return@update map
+                    map + (conversationId to current.copy(completed = true, completionSummary = fullSummary))
+                }
+            }
+        }
+        return result
     }
 
     // ---- 处理消息补全 ----
@@ -1612,8 +1932,11 @@ class ChatService(
                 // anything else) gets its runtime context into the system prompt without
                 // having to plumb a parameter all the way through sendMessage. Returns null
                 // for in-app conversations that didn't register one.
-                systemAddendum = me.rerere.rikkahub.data.ai.tools
-                    .ConversationSystemAddendum.get(conversationId),
+                systemAddendum = listOfNotNull(
+                    me.rerere.rikkahub.data.ai.tools.ConversationSystemAddendum.get(conversationId),
+                    if (isPlanModeActive(conversationId)) buildPlanModeSystemAddendum() else null,
+                    goalStates.value[conversationId]?.takeIf { !it.completed }?.let { buildGoalModeSystemAddendum(it) },
+                ).takeIf { it.isNotEmpty() }?.joinToString("\n\n"),
                 isToolAutoApproved = { toolName ->
                     // YOLO mode ("I AM STUPID" toggle in Settings → Tool approvals): every
                     // tool auto-approves. User opted into this explicitly. HARDLINE still
@@ -1637,7 +1960,7 @@ class ChatService(
                     // ask_user_unavailable. In a headless run (cron / sub-agent) there's nobody to
                     // answer, so it still auto-approves there and falls through to that graceful
                     // envelope instead of hanging the turn.
-                    if (toolName == "ask_user") {
+                    if (toolName == "ask_user" || toolName == SUBMIT_PLAN_TOOL_NAME) {
                         me.rerere.rikkahub.data.ai.tools.HeadlessConversations
                             .shouldAutoApprove(conversationId)
                     } else {
@@ -1815,6 +2138,8 @@ class ChatService(
                             )
                         )
                     }
+                }.let { assembled ->
+                    applyPlanModeTools(conversationId, assembled)
                 },
             ).onCompletion { completionCause ->
                 // 取消 Live Update 通知
@@ -1836,6 +2161,45 @@ class ChatService(
                 // user presses Stop so a cancelled job cannot discard its last partial chunk.
                 withContext(NonCancellable) {
                     persistStreamingStateNow(conversationId, updateSearchIndex = true)
+                }
+
+                // Autonomous /goal continuation: if the turn ended cleanly without pending tool
+                // approvals and without calling goal_complete, enqueue the next verification/work turn.
+                if (completionCause == null) {
+                    val activeGoal = goalStates.value[conversationId]
+                    val hasPendingTools = updatedConversation.currentMessages.any { msg ->
+                        msg.parts.any { it is UIMessagePart.Tool && it.isPending }
+                    }
+                    if (activeGoal != null && !activeGoal.completed && !hasPendingTools) {
+                        if (activeGoal.iteration < activeGoal.maxIterations) {
+                            val nextIteration = activeGoal.iteration + 1
+                            goalStates.update {
+                                it + (conversationId to activeGoal.copy(iteration = nextIteration))
+                            }
+                            appScope.launch {
+                                delay(600)
+                                val stillActive = goalStates.value[conversationId]
+                                if (stillActive != null && !stillActive.completed) {
+                                    sendMessage(
+                                        conversationId = conversationId,
+                                        content = listOf(
+                                            UIMessagePart.Text(
+                                                "[/goal continuation $nextIteration/${stillActive.maxIterations}] Continue working toward the active goal: \"${stillActive.goal}\". Verify all criteria against real tool output and call `goal_complete` once finished."
+                                            )
+                                        ),
+                                        answer = true,
+                                    )
+                                }
+                            }
+                        } else {
+                            goalStates.update {
+                                it + (conversationId to activeGoal.copy(
+                                    completed = true,
+                                    completionSummary = "Reached max iterations (${activeGoal.maxIterations}) for: ${activeGoal.goal}",
+                                ))
+                            }
+                        }
+                    }
                 }
 
                 // A Pending tool is an intentional pause, not a completed response. Surface the
