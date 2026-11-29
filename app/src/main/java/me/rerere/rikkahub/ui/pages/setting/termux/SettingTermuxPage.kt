@@ -247,28 +247,6 @@ fun SettingTermuxPage(
                     },
                 )
                 item(
-                    headlineContent = { Text(stringResource(R.string.setting_termux_turn_budget)) },
-                    supportingContent = { Text(stringResource(R.string.setting_termux_turn_budget_desc)) },
-                    trailingContent = {
-                        TimeoutInput(
-                            currentValue = config.turnBudgetMs / 60_000L,
-                            unitLabel = stringResource(R.string.setting_termux_unit_minutes),
-                            onCommit = vm::setTurnBudgetMinutes,
-                        )
-                    },
-                )
-                item(
-                    headlineContent = { Text(stringResource(R.string.setting_termux_max_tool_steps)) },
-                    supportingContent = { Text(stringResource(R.string.setting_termux_max_tool_steps_desc)) },
-                    trailingContent = {
-                        TimeoutInput(
-                            currentValue = config.maxToolSteps.toLong(),
-                            unitLabel = stringResource(R.string.setting_termux_unit_steps),
-                            onCommit = vm::setMaxToolSteps,
-                        )
-                    },
-                )
-                item(
                     headlineContent = { Text(stringResource(R.string.setting_termux_verify_timeout)) },
                     supportingContent = { Text(stringResource(R.string.setting_termux_verify_timeout_desc)) },
                     trailingContent = {

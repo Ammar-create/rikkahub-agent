@@ -2,7 +2,10 @@ package me.rerere.rikkahub.data.ai.tools
 
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -14,8 +17,12 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.toMetadata
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
+import me.rerere.rikkahub.ui.pages.extensions.workspace.TerminalSessionSummary
+import me.rerere.rikkahub.ui.pages.extensions.workspace.WorkspaceTerminalSessionManager
 import me.rerere.rikkahub.utils.generateUnifiedDiff
+import kotlinx.serialization.json.add
 import me.rerere.workspace.BackgroundStatus
+import me.rerere.workspace.BackgroundTaskMode
 import me.rerere.workspace.WorkspaceCommandResult
 import me.rerere.workspace.WorkspaceFileEntry
 import me.rerere.workspace.WorkspaceManager
@@ -36,6 +43,12 @@ val WorkspaceToolDefaultApprovals: Map<String, Boolean> = mapOf(
     "workspace_run_background" to true,
     "workspace_background_status" to false,
     "workspace_background_kill" to false,
+    "workspace_terminal_list" to false,
+    "workspace_terminal_read" to false,
+    "workspace_terminal_send" to true,
+    "workspace_terminal_create" to true,
+    "workspace_terminal_close" to true,
+    "workspace_terminal_wakelock" to true,
 )
 
 fun resolveWorkspaceToolApproval(name: String, overrides: Map<String, Boolean>): Boolean =
@@ -45,6 +58,7 @@ suspend fun createWorkspaceTools(
     workspaceId: String?,
     workspaceRepository: WorkspaceRepository,
     cwd: String? = null,
+    onBackgroundTaskExit: ((BackgroundStatus) -> Unit)? = null,
 ): List<Tool> {
     if (workspaceId.isNullOrBlank()) return emptyList()
     val approvalOverrides = workspaceRepository.getById(workspaceId)?.toolApprovalOverrides().orEmpty()
@@ -59,9 +73,21 @@ suspend fun createWorkspaceTools(
         createCreateFolderTool(workspaceId, ::needsApproval, workspaceRepository),
         createReadFolderTool(workspaceId, ::needsApproval, workspaceRepository),
         createShellTool(workspaceId, ::needsApproval, workspaceRepository, shellCwd),
-        createRunBackgroundTool(workspaceId, ::needsApproval, workspaceRepository, shellCwd),
+        createRunBackgroundTool(
+            workspaceId = workspaceId,
+            needsApproval = ::needsApproval,
+            workspaceRepository = workspaceRepository,
+            defaultCwd = shellCwd,
+            onBackgroundTaskExit = onBackgroundTaskExit,
+        ),
         createBackgroundStatusTool(workspaceId, ::needsApproval, workspaceRepository),
         createBackgroundKillTool(workspaceId, ::needsApproval, workspaceRepository),
+        createTerminalListTool(workspaceId, ::needsApproval, workspaceRepository),
+        createTerminalReadTool(workspaceId, ::needsApproval, workspaceRepository),
+        createTerminalSendTool(workspaceId, ::needsApproval, workspaceRepository),
+        createTerminalCreateTool(workspaceId, ::needsApproval, workspaceRepository),
+        createTerminalCloseTool(workspaceId, ::needsApproval, workspaceRepository),
+        createTerminalWakeLockTool(::needsApproval),
     )
 }
 
@@ -341,13 +367,16 @@ private fun createRunBackgroundTool(
     needsApproval: (String) -> Boolean,
     workspaceRepository: WorkspaceRepository,
     defaultCwd: String? = null,
+    onBackgroundTaskExit: ((BackgroundStatus) -> Unit)? = null,
 ) = Tool(
     name = "workspace_run_background",
     description = buildString {
         append("Run a shell command persistently in the background in the assistant's bound workspace Rootfs. ")
-        append("The process survives across tool calls, so use it for dev servers, long-running installs, or watchers ")
-        append("(e.g. 'python -m http.server 8000'). The command runs in the foreground of its own process, so do NOT append '&'. ")
-        append("Returns a task id: poll it with workspace_background_status and stop it with workspace_background_kill. ")
+        append("The command runs in the foreground of its own process, so do NOT append '&'. ")
+        append("You MUST choose a mode: ")
+        append("'service' for persistent daemons/dev servers/watchers (silent; poll with workspace_background_status and stop with workspace_background_kill), or ")
+        append("'notify' for async jobs/builds/installs/tests (automatically sends a completion or error message back to you when the process exits). ")
+        append("Pass an optional short 'label' so the task is easy to recognize. ")
         append("Use cwd for a path relative to the workspace files root. ")
         if (!defaultCwd.isNullOrBlank()) {
             append("Defaults to '$defaultCwd'. ")
@@ -361,6 +390,22 @@ private fun createRunBackgroundTool(
                     put("type", "string")
                     put("description", "Shell command to run persistently in the background")
                 })
+                put("mode", buildJsonObject {
+                    put("type", "string")
+                    put("enum", buildJsonArray {
+                        add("service")
+                        add("notify")
+                    })
+                    put(
+                        "description",
+                        "Required task type: 'service' for persistent servers/watchers (silent, manual polling), " +
+                            "or 'notify' for async jobs (automatically messages the model on completion or error)."
+                    )
+                })
+                put("label", buildJsonObject {
+                    put("type", "string")
+                    put("description", "Optional short human-readable label for this background task (e.g. 'Gradle debug build').")
+                })
                 put("cwd", buildJsonObject {
                     put("type", "string")
                     put(
@@ -373,22 +418,35 @@ private fun createRunBackgroundTool(
                     )
                 })
             },
-            required = listOf("command"),
+            required = listOf("command", "mode"),
         )
     },
     needsApproval = { needsApproval("workspace_run_background") },
     execute = {
         val params = it.jsonObject
         val command = params.string("command") ?: error("command is required")
+        val mode = BackgroundTaskMode.fromWireValue(params.string("mode"))
+            ?: error("mode is required and must be 'service' or 'notify'")
+        val label = params.string("label")?.trim()?.takeIf { s -> s.isNotEmpty() }
         val cwd = (params.string("cwd") ?: defaultCwd.orEmpty())
             .removePrefix("/workspace/").removePrefix("/workspace")
-        val status = workspaceRepository.startBackground(workspaceId, command, cwd)
+        val status = workspaceRepository.startBackground(
+            id = workspaceId,
+            command = command,
+            cwd = cwd,
+            mode = mode,
+            label = label,
+            onExit = if (mode == BackgroundTaskMode.NOTIFY) onBackgroundTaskExit else null,
+        )
         listOf(
             UIMessagePart.Text(
                 buildJsonObject {
                     put("id", status.id)
                     put("status", "running")
+                    put("mode", status.mode.wireValue)
+                    if (status.label != null) put("label", status.label)
                     put("command", status.command)
+                    put("notifyOnExit", status.mode == BackgroundTaskMode.NOTIFY && onBackgroundTaskExit != null)
                 }.toString()
             )
         )
@@ -471,6 +529,8 @@ private fun createBackgroundKillTool(
 
 private fun BackgroundStatus.toJson() = buildJsonObject {
     put("id", id)
+    put("mode", mode.wireValue)
+    if (label != null) put("label", label)
     put("command", command)
     put("status", if (running) "running" else "exited")
     if (!running) put("exitCode", exitCode)
@@ -707,3 +767,253 @@ private fun WorkspaceFileEntry.toJson() = buildJsonObject {
     put("sizeBytes", sizeBytes)
     put("updatedAt", updatedAt)
 }
+
+// --- Live interactive workspace terminal session tools -------------------------------------
+
+private fun terminalManagerOrNull(): WorkspaceTerminalSessionManager? =
+    runCatching { getKoin().get<WorkspaceTerminalSessionManager>() }.getOrNull()
+
+private fun TerminalSessionSummary.toJson() = buildJsonObject {
+    put("tab_id", tabId)
+    put("tab_number", tabNumber)
+    put("title", title)
+    put("running", running)
+    put("finished", finished)
+    put("selected", selected)
+    if (pid > 0) put("pid", pid)
+}
+
+private fun createTerminalListTool(
+    workspaceId: String,
+    needsApproval: (String) -> Boolean,
+    workspaceRepository: WorkspaceRepository,
+) = Tool(
+    name = "workspace_terminal_list",
+    description = "List all open interactive terminal tabs in the bound workspace, including tab_id, title, running status, and whether the terminal wake lock is active.",
+    parameters = { InputSchema.Obj(properties = buildJsonObject {}, required = emptyList()) },
+    needsApproval = { needsApproval("workspace_terminal_list") },
+    execute = {
+        val workspace = workspaceRepository.getById(workspaceId) ?: error("Workspace not found: $workspaceId")
+        val manager = terminalManagerOrNull() ?: error("Terminal session manager unavailable")
+        val sessions = manager.listSessions(workspace.root)
+        listOf(
+            UIMessagePart.Text(
+                buildJsonObject {
+                    put("wake_lock_held", manager.isWakeLockHeld.value)
+                    put("sessions", buildJsonArray {
+                        sessions.forEach { add(it.toJson()) }
+                    })
+                }.toString()
+            )
+        )
+    },
+)
+
+private fun createTerminalReadTool(
+    workspaceId: String,
+    needsApproval: (String) -> Boolean,
+    workspaceRepository: WorkspaceRepository,
+) = Tool(
+    name = "workspace_terminal_read",
+    description = "Read the live screen and scrollback transcript of an interactive terminal tab in the bound workspace. Omit tab_id to read the currently selected tab.",
+    parameters = {
+        InputSchema.Obj(
+            properties = buildJsonObject {
+                put("tab_id", buildJsonObject {
+                    put("type", "integer")
+                    put("description", "Terminal tab_id from workspace_terminal_list. Omit to read the active tab.")
+                })
+                put("tail_lines", buildJsonObject {
+                    put("type", "integer")
+                    put("description", "Number of trailing lines to return (default 80, max 500).")
+                })
+            },
+            required = emptyList(),
+        )
+    },
+    needsApproval = { needsApproval("workspace_terminal_read") },
+    execute = { args ->
+        val params = args.jsonObject
+        val tabId = params["tab_id"]?.jsonPrimitive?.longOrNull
+        val tailLines = params["tail_lines"]?.jsonPrimitive?.intOrNull ?: 80
+        val workspace = workspaceRepository.getById(workspaceId) ?: error("Workspace not found: $workspaceId")
+        val manager = terminalManagerOrNull() ?: error("Terminal session manager unavailable")
+        val snapshot = manager.readSessionTranscript(workspace.root, tabId, tailLines).getOrThrow()
+        listOf(
+            UIMessagePart.Text(
+                buildJsonObject {
+                    put("session", snapshot.session.toJson())
+                    put("total_lines", snapshot.totalLines)
+                    put("truncated", snapshot.truncated)
+                    put("transcript", snapshot.lines.joinToString("
+"))
+                }.toString()
+            )
+        )
+    },
+)
+
+private fun createTerminalSendTool(
+    workspaceId: String,
+    needsApproval: (String) -> Boolean,
+    workspaceRepository: WorkspaceRepository,
+) = Tool(
+    name = "workspace_terminal_send",
+    description = "Send input text and/or a control key (ctrl_c, ctrl_d, ctrl_z, ctrl_l, enter, tab, esc, up, down, left, right) to a live interactive terminal tab.",
+    parameters = {
+        InputSchema.Obj(
+            properties = buildJsonObject {
+                put("tab_id", buildJsonObject {
+                    put("type", "integer")
+                    put("description", "Terminal tab_id from workspace_terminal_list. Omit to target the active tab.")
+                })
+                put("input", buildJsonObject {
+                    put("type", "string")
+                    put("description", "Text or command to type into the terminal session.")
+                })
+                put("press_enter", buildJsonObject {
+                    put("type", "boolean")
+                    put("description", "Append Enter (CR) after input text. Defaults to true.")
+                })
+                put("special_key", buildJsonObject {
+                    put("type", "string")
+                    put("description", "Optional control/navigation key to send: ctrl_c, ctrl_d, ctrl_z, ctrl_l, enter, tab, esc, up, down, left, right.")
+                })
+            },
+            required = emptyList(),
+        )
+    },
+    needsApproval = { needsApproval("workspace_terminal_send") },
+    execute = { args ->
+        val params = args.jsonObject
+        val tabId = params["tab_id"]?.jsonPrimitive?.longOrNull
+        val input = params["input"]?.jsonPrimitive?.contentOrNull
+        val pressEnter = params["press_enter"]?.jsonPrimitive?.booleanOrNull ?: true
+        val specialKey = params["special_key"]?.jsonPrimitive?.contentOrNull
+        val workspace = workspaceRepository.getById(workspaceId) ?: error("Workspace not found: $workspaceId")
+        val manager = terminalManagerOrNull() ?: error("Terminal session manager unavailable")
+        val summary = manager.sendToSession(
+            root = workspace.root,
+            tabId = tabId,
+            input = input,
+            pressEnter = pressEnter,
+            specialKey = specialKey,
+        ).getOrThrow()
+        listOf(
+            UIMessagePart.Text(
+                buildJsonObject {
+                    put("sent", true)
+                    put("session", summary.toJson())
+                }.toString()
+            )
+        )
+    },
+)
+
+private fun createTerminalCreateTool(
+    workspaceId: String,
+    needsApproval: (String) -> Boolean,
+    workspaceRepository: WorkspaceRepository,
+) = Tool(
+    name = "workspace_terminal_create",
+    description = "Open a new visible interactive terminal tab in the bound workspace, optionally running an initial command.",
+    parameters = {
+        InputSchema.Obj(
+            properties = buildJsonObject {
+                put("command", buildJsonObject {
+                    put("type", "string")
+                    put("description", "Optional initial command to run in the newly opened terminal tab.")
+                })
+            },
+            required = emptyList(),
+        )
+    },
+    needsApproval = { needsApproval("workspace_terminal_create") },
+    execute = { args ->
+        val command = args.jsonObject["command"]?.jsonPrimitive?.contentOrNull
+        val workspace = workspaceRepository.getById(workspaceId) ?: error("Workspace not found: $workspaceId")
+        val manager = terminalManagerOrNull() ?: error("Terminal session manager unavailable")
+        val summary = manager.createSessionForAgent(
+            root = workspace.root,
+            shellCompatibilityMode = workspace.shellCompatibilityMode,
+            initialCommand = command,
+        ).getOrThrow()
+        listOf(
+            UIMessagePart.Text(
+                buildJsonObject {
+                    put("created", true)
+                    put("session", summary.toJson())
+                }.toString()
+            )
+        )
+    },
+)
+
+private fun createTerminalCloseTool(
+    workspaceId: String,
+    needsApproval: (String) -> Boolean,
+    workspaceRepository: WorkspaceRepository,
+) = Tool(
+    name = "workspace_terminal_close",
+    description = "Close an interactive terminal tab by tab_id in the bound workspace.",
+    parameters = {
+        InputSchema.Obj(
+            properties = buildJsonObject {
+                put("tab_id", buildJsonObject {
+                    put("type", "integer")
+                    put("description", "Terminal tab_id returned by workspace_terminal_list or workspace_terminal_create.")
+                })
+            },
+            required = listOf("tab_id"),
+        )
+    },
+    needsApproval = { needsApproval("workspace_terminal_close") },
+    execute = { args ->
+        val tabId = args.jsonObject["tab_id"]?.jsonPrimitive?.longOrNull
+            ?: error("tab_id is required")
+        val workspace = workspaceRepository.getById(workspaceId) ?: error("Workspace not found: $workspaceId")
+        val manager = terminalManagerOrNull() ?: error("Terminal session manager unavailable")
+        val closed = manager.closeSessionForAgent(workspace.root, tabId)
+        listOf(
+            UIMessagePart.Text(
+                buildJsonObject {
+                    put("tab_id", tabId)
+                    put("closed", closed)
+                }.toString()
+            )
+        )
+    },
+)
+
+private fun createTerminalWakeLockTool(
+    needsApproval: (String) -> Boolean,
+) = Tool(
+    name = "workspace_terminal_wakelock",
+    description = "Acquire or release the persistent terminal wake lock (foreground notification + CPU/Wi-Fi wake lock) so long-running terminal sessions, local routers, or CLI agents are not killed by Android battery/RAM management.",
+    parameters = {
+        InputSchema.Obj(
+            properties = buildJsonObject {
+                put("enabled", buildJsonObject {
+                    put("type", "boolean")
+                    put("description", "true to acquire the terminal wake lock, false to release it.")
+                })
+            },
+            required = listOf("enabled"),
+        )
+    },
+    needsApproval = { needsApproval("workspace_terminal_wakelock") },
+    execute = { args ->
+        val enabled = args.jsonObject["enabled"]?.jsonPrimitive?.booleanOrNull
+            ?: error("enabled (boolean) is required")
+        val manager = terminalManagerOrNull() ?: error("Terminal session manager unavailable")
+        val held = manager.setWakeLockEnabled(enabled)
+        listOf(
+            UIMessagePart.Text(
+                buildJsonObject {
+                    put("wake_lock_held", held)
+                    put("open_sessions", manager.totalOpenSessionCount())
+                }.toString()
+            )
+        )
+    },
+)

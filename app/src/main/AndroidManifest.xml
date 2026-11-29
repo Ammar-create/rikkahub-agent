@@ -394,6 +394,16 @@
         android:value="interactive chat generation and tool execution" />
     </service>
 
+    <service
+      android:name=".service.TerminalWakeLockService"
+      android:exported="false"
+      android:foregroundServiceType="specialUse"
+      android:stopWithTask="false">
+      <property
+        android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+        android:value="keep interactive workspace terminal sessions awake" />
+    </service>
+
     <provider
       android:name="androidx.core.content.FileProvider"
       android:authorities="${applicationId}.fileprovider"

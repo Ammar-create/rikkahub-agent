@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -42,6 +43,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -76,6 +80,7 @@ fun WorkspaceTerminalPage(id: String) {
     val terminalState by terminalStateFlow.collectAsStateWithLifecycle(
         initialValue = WorkspaceTerminalTabsState(),
     )
+    val wakeLockHeld by sessionManager.isWakeLockHeld.collectAsStateWithLifecycle()
     var pendingCloseTabId by remember(root) { mutableStateOf<Long?>(null) }
 
     val shellCompatibilityMode = state.workspace?.shellCompatibilityMode ?: false
@@ -88,7 +93,9 @@ fun WorkspaceTerminalPage(id: String) {
             WorkspaceTerminalContent(
                 root = root,
                 state = terminalState,
+                wakeLockHeld = wakeLockHeld,
                 contentPadding = innerPadding,
+                onToggleWakeLock = { sessionManager.toggleWakeLock() },
                 onCreateTab = { root?.let { sessionManager.createTab(it, shellCompatibilityMode) } },
                 onSelectTab = { tabId ->
                     root?.let { sessionManager.selectTab(it, tabId) }
@@ -139,7 +146,9 @@ fun WorkspaceTerminalPage(id: String) {
 private fun WorkspaceTerminalContent(
     root: String?,
     state: WorkspaceTerminalTabsState,
+    wakeLockHeld: Boolean,
     contentPadding: PaddingValues,
+    onToggleWakeLock: () -> Unit,
     onCreateTab: () -> Unit,
     onSelectTab: (Long) -> Unit,
     onCloseTab: (Long) -> Unit,
@@ -232,6 +241,41 @@ private fun WorkspaceTerminalContent(
                                 }
                             }
                         }
+                    }
+                }
+                val wakeLockDescription = stringResource(
+                    if (wakeLockHeld) R.string.workspace_terminal_wakelock_release
+                    else R.string.workspace_terminal_wakelock_acquire
+                )
+                IconButton(
+                    onClick = onToggleWakeLock,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .semantics { contentDescription = wakeLockDescription },
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .background(
+                                color = if (wakeLockHeld) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    Color.Transparent
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = if (wakeLockHeld) TerminalLockClosedIcon else TerminalLockOpenIcon,
+                            contentDescription = wakeLockDescription,
+                            tint = if (wakeLockHeld) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(18.dp),
+                        )
                     }
                 }
                 val newTabDescription = stringResource(R.string.workspace_terminal_new_tab)
@@ -426,4 +470,88 @@ private fun TerminalExtraKey(
 private fun TerminalSession.writeText(text: String) {
     val bytes = text.toByteArray()
     write(bytes, 0, bytes.size)
+}
+
+private val TerminalLockClosedIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "TerminalLockClosed",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f,
+    ).apply {
+        path(fill = SolidColor(Color.White)) {
+            moveTo(18f, 8f)
+            horizontalLineTo(17f)
+            verticalLineTo(6f)
+            curveTo(17f, 3.24f, 14.76f, 1f, 12f, 1f)
+            reflectiveCurveTo(7f, 3.24f, 7f, 6f)
+            verticalLineTo(8f)
+            horizontalLineTo(6f)
+            curveTo(4.9f, 8f, 4f, 8.9f, 4f, 10f)
+            verticalLineTo(20f)
+            curveTo(4f, 21.1f, 4.9f, 22f, 6f, 22f)
+            horizontalLineTo(18f)
+            curveTo(19.1f, 22f, 20f, 21.1f, 20f, 20f)
+            verticalLineTo(10f)
+            curveTo(20f, 8.9f, 19.1f, 8f, 18f, 8f)
+            close()
+            moveTo(12f, 17f)
+            curveTo(10.9f, 17f, 10f, 16.1f, 10f, 15f)
+            reflectiveCurveTo(10.9f, 13f, 12f, 13f)
+            reflectiveCurveTo(14f, 13.9f, 14f, 15f)
+            reflectiveCurveTo(13.1f, 17f, 12f, 17f)
+            close()
+            moveTo(15.1f, 8f)
+            horizontalLineTo(8.9f)
+            verticalLineTo(6f)
+            curveTo(8.9f, 4.29f, 10.29f, 2.9f, 12f, 2.9f)
+            reflectiveCurveTo(15.1f, 4.29f, 15.1f, 6f)
+            verticalLineTo(8f)
+            close()
+        }
+    }.build()
+}
+
+private val TerminalLockOpenIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "TerminalLockOpen",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f,
+    ).apply {
+        path(fill = SolidColor(Color.White)) {
+            moveTo(18f, 8f)
+            horizontalLineTo(17f)
+            verticalLineTo(6f)
+            curveTo(17f, 3.24f, 14.76f, 1f, 12f, 1f)
+            curveTo(9.63f, 1f, 7.64f, 2.65f, 7.13f, 4.86f)
+            horizontalLineTo(9.18f)
+            curveTo(9.64f, 3.71f, 10.73f, 2.9f, 12f, 2.9f)
+            curveTo(13.71f, 2.9f, 15.1f, 4.29f, 15.1f, 6f)
+            verticalLineTo(8f)
+            horizontalLineTo(6f)
+            curveTo(4.9f, 8f, 4f, 8.9f, 4f, 10f)
+            verticalLineTo(20f)
+            curveTo(4f, 21.1f, 4.9f, 22f, 6f, 22f)
+            horizontalLineTo(18f)
+            curveTo(19.1f, 22f, 20f, 21.1f, 20f, 20f)
+            verticalLineTo(10f)
+            curveTo(20f, 8.9f, 19.1f, 8f, 18f, 8f)
+            close()
+            moveTo(18f, 20f)
+            horizontalLineTo(6f)
+            verticalLineTo(10f)
+            horizontalLineTo(18f)
+            verticalLineTo(20f)
+            close()
+            moveTo(12f, 17f)
+            curveTo(13.1f, 17f, 14f, 16.1f, 14f, 15f)
+            reflectiveCurveTo(13.1f, 13f, 12f, 13f)
+            reflectiveCurveTo(10f, 13.9f, 10f, 15f)
+            reflectiveCurveTo(10.9f, 17f, 12f, 17f)
+            close()
+        }
+    }.build()
 }

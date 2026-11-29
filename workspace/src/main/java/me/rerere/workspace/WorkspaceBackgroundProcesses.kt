@@ -44,6 +44,22 @@ class TailBuffer(private val maxChars: Int) {
     fun snapshot(): Pair<String, Long> = synchronized(builder) { builder.toString() to droppedChars }
 }
 
+enum class BackgroundTaskMode(val wireValue: String) {
+    /** Persistent process (dev server, watcher) — silent on exit, checked manually via status. */
+    SERVICE("service"),
+
+    /** Async job (build, install, test) — notifies the model when it finishes or errors. */
+    NOTIFY("notify");
+
+    companion object {
+        fun fromWireValue(raw: String?): BackgroundTaskMode? = when (raw?.trim()?.lowercase()) {
+            "service" -> SERVICE
+            "notify" -> NOTIFY
+            else -> null
+        }
+    }
+}
+
 data class BackgroundStatus(
     val id: String,
     val command: String,
@@ -55,6 +71,9 @@ data class BackgroundStatus(
     val stderr: String,
     val droppedStdout: Long,
     val droppedStderr: Long,
+    val mode: BackgroundTaskMode = BackgroundTaskMode.SERVICE,
+    val label: String? = null,
+    val finishedAtMillis: Long? = null,
 )
 
 /**
@@ -75,7 +94,17 @@ class WorkspaceBackgroundProcesses(
      * has [MAX_BG_PROCESSES] running processes, in which case [process] is killed
      * before the exception is thrown.
      */
-    fun start(root: String, process: Process, command: String, cwd: String): BackgroundStatus {
+    fun start(
+        root: String,
+        process: Process,
+        command: String,
+        cwd: String,
+        mode: BackgroundTaskMode = BackgroundTaskMode.SERVICE,
+        label: String? = null,
+        onExit: ((BackgroundStatus) -> Unit)? = null,
+    ): BackgroundStatus {
+        val entry: Entry
+        val initialStatus: BackgroundStatus
         synchronized(entries) {
             val runningForRoot = entries.values.count { it.root == root && it.process.isAlive }
             if (runningForRoot >= MAX_BG_PROCESSES) {
@@ -86,18 +115,40 @@ class WorkspaceBackgroundProcesses(
                 )
             }
             val id = "bg_${idCounter.incrementAndGet()}"
-            val entry = Entry(
+            entry = Entry(
                 id = id,
                 root = root,
                 process = process,
                 command = command,
                 cwd = cwd,
                 startedAtMillis = nowMillis(),
+                mode = mode,
+                label = label?.trim()?.takeIf { it.isNotEmpty() },
             )
             entries[id] = entry
             evictOldestExited(root)
-            return entry.toStatus()
+            initialStatus = entry.toStatus()
         }
+        if (mode == BackgroundTaskMode.NOTIFY && onExit != null) {
+            Thread {
+                try {
+                    process.waitFor()
+                } catch (_: InterruptedException) {
+                    return@Thread
+                }
+                entry.finishedAtMillis = nowMillis()
+                if (entry.suppressed) return@Thread
+                val finalStatus = entry.toStatus()
+                if (!entry.suppressed) {
+                    runCatching { onExit(finalStatus) }
+                }
+            }.apply {
+                name = "ws-bg-watch-${entry.id}"
+                isDaemon = true
+                start()
+            }
+        }
+        return initialStatus
     }
 
     /** Returns the status for [id], or null if it does not exist or belongs to a different [root]. */
@@ -120,6 +171,7 @@ class WorkspaceBackgroundProcesses(
     fun kill(root: String, id: String): Boolean = synchronized(entries) {
         val entry = entries[id] ?: return@synchronized false
         if (entry.root != root) return@synchronized false
+        entry.suppressed = true
         entries.remove(id)
         entry.process.destroyForcibly()
         true
@@ -129,7 +181,10 @@ class WorkspaceBackgroundProcesses(
     fun killAll(root: String): Unit = synchronized(entries) {
         entries.values
             .filter { it.root == root }
-            .forEach { entry -> entries.remove(entry.id)?.process?.destroyForcibly() }
+            .forEach { entry ->
+                entry.suppressed = true
+                entries.remove(entry.id)?.process?.destroyForcibly()
+            }
     }
 
     private fun evictOldestExited(root: String) {
@@ -165,6 +220,9 @@ class WorkspaceBackgroundProcesses(
             stderr = stderrText,
             droppedStdout = stdoutDropped,
             droppedStderr = stderrDropped,
+            mode = mode,
+            label = label,
+            finishedAtMillis = if (alive) null else (finishedAtMillis ?: nowMillis()),
         )
     }
 
@@ -175,7 +233,13 @@ class WorkspaceBackgroundProcesses(
         val command: String,
         val cwd: String,
         val startedAtMillis: Long,
+        val mode: BackgroundTaskMode,
+        val label: String?,
     ) {
+        @Volatile
+        var suppressed: Boolean = false
+        @Volatile
+        var finishedAtMillis: Long? = null
         val stdout = TailBuffer(MAX_BG_OUTPUT_CHARS)
         val stderr = TailBuffer(MAX_BG_OUTPUT_CHARS)
         val stdoutDrainer = Drainer(process.inputStream, stdout)

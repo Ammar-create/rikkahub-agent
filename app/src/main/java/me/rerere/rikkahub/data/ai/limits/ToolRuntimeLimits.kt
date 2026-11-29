@@ -13,11 +13,18 @@ import me.rerere.rikkahub.data.preferences.TermuxDefaults
  * holder lives in data/ai/limits/ to reflect that.
  */
 object ToolRuntimeLimits {
+    /** Per-turn wall-clock budget in ms. `0L` disables the wall-clock cap (Unlimited). */
     @Volatile var turnBudgetMs: Long = TermuxDefaults.DEFAULT_TURN_BUDGET_MS
 
     /**
-     * Tool-call iterations a single turn may run before it is force-ended. Was hardcoded at 32,
-     * which truncated long Termux chains mid-task (issue #22).
+     * Tool-call iterations a single turn may run before it is force-ended. `0` disables the
+     * step cap (Unlimited).
      */
     @Volatile var maxToolSteps: Int = TermuxDefaults.DEFAULT_MAX_TOOL_STEPS
+
+    val isTurnBudgetUnlimited: Boolean
+        get() = turnBudgetMs <= TermuxDefaults.UNLIMITED_TURN_BUDGET_MS
+
+    val isMaxToolStepsUnlimited: Boolean
+        get() = maxToolSteps <= TermuxDefaults.UNLIMITED_MAX_TOOL_STEPS
 }

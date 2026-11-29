@@ -552,6 +552,22 @@ class RouteActivity : ComponentActivity() {
                                 me.rerere.rikkahub.ui.pages.setting.doctor.DoctorScreen()
                             }
 
+                            entry<Screen.SettingAgentHub> {
+                                me.rerere.rikkahub.ui.pages.setting.SettingAgentHubPage()
+                            }
+
+                            entry<Screen.SettingToolsHub> {
+                                me.rerere.rikkahub.ui.pages.setting.SettingToolsHubPage()
+                            }
+
+                            entry<Screen.SettingDeviceHub> {
+                                me.rerere.rikkahub.ui.pages.setting.SettingDeviceHubPage()
+                            }
+
+                            entry<Screen.SettingAgentLimits> {
+                                me.rerere.rikkahub.ui.pages.setting.SettingAgentLimitsPage()
+                            }
+
                             entry<Screen.SettingToolApprovals> {
                                 me.rerere.rikkahub.ui.pages.setting.SettingToolApprovalsPage()
                             }
@@ -827,6 +843,18 @@ sealed interface Screen : NavKey {
 
     @Serializable
     data object SettingDoctor : Screen
+
+    @Serializable
+    data object SettingAgentHub : Screen
+
+    @Serializable
+    data object SettingToolsHub : Screen
+
+    @Serializable
+    data object SettingDeviceHub : Screen
+
+    @Serializable
+    data object SettingAgentLimits : Screen
 
     @Serializable
     data object SettingToolApprovals : Screen

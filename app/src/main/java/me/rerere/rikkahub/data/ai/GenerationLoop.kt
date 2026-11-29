@@ -530,15 +530,20 @@ class GenerationLoop(
         val turnStartMs = android.os.SystemClock.elapsedRealtime()
         var loopGuardTripCount = 0
 
-        for (stepIndex in 0 until maxSteps) {
-            // Wall-clock cap: any single user turn that has been running longer than the
-            // budget is force-ended, regardless of whether the model wants more steps.
-            // This is the second line of defence after maxSteps; without it a model that
-            // discovers many distinct tool calls (each within the loop guard) can still
-            // run for hours.
+        var stepIndex = -1
+        while (true) {
+            stepIndex++
+            if (maxSteps > 0 && stepIndex >= maxSteps) {
+                Log.w(TAG, "generateText: maxSteps cap ($maxSteps) reached; ending turn")
+                break
+            }
+            // Wall-clock cap: when configured (> 0), force-end any single user turn that
+            // exceeds the budget. When set to 0 (Unlimited), skip the wall-clock guillotine
+            // and rely on per-tool timeouts + loopGuardTripCount instead.
+            val activeTurnBudgetMs = ToolRuntimeLimits.turnBudgetMs
             val elapsedMs = android.os.SystemClock.elapsedRealtime() - turnStartMs
-            if (elapsedMs > ToolRuntimeLimits.turnBudgetMs) {
-                Log.w(TAG, "generateText: wall-clock cap (${ToolRuntimeLimits.turnBudgetMs}ms) hit at step #$stepIndex; force-ending turn")
+            if (activeTurnBudgetMs > 0L && elapsedMs > activeTurnBudgetMs) {
+                Log.w(TAG, "generateText: wall-clock cap (${activeTurnBudgetMs}ms) hit at step #$stepIndex; force-ending turn")
                 break
             }
             // Repeated loop-guard trips mean the model is flailing: it bumps into the
@@ -1057,26 +1062,31 @@ class GenerationLoop(
                             // global ${ToolRuntimeLimits.turnBudgetMs}ms cap. If the budget is
                             // already blown when we start the tool, return a structured
                             // wall-clock envelope instead of even attempting.
-                            val remainingMs = ToolRuntimeLimits.turnBudgetMs -
-                                (android.os.SystemClock.elapsedRealtime() - turnStartMs)
-                            val result = if (remainingMs <= 0L) {
-                                Log.w(TAG, "generateText: ${toolDef.name} skipped — wall-clock budget already exceeded")
-                                listOf(UIMessagePart.Text(json.encodeToString(buildJsonObject {
-                                    put("error", JsonPrimitive("tool_cancelled_wall_clock"))
-                                    put("detail", JsonPrimitive("turn budget exceeded before tool started"))
-                                })))
+                            val activeToolTurnBudgetMs = ToolRuntimeLimits.turnBudgetMs
+                            val result = if (activeToolTurnBudgetMs <= 0L) {
+                                toolDef.execute(args)
                             } else {
-                                withTimeoutOrNull(remainingMs) { toolDef.execute(args) }
-                                    ?: run {
-                                        Log.w(TAG, "generateText: ${toolDef.name} cancelled — wall-clock budget exhausted mid-execution")
-                                        listOf(UIMessagePart.Text(json.encodeToString(buildJsonObject {
-                                            put("error", JsonPrimitive("tool_cancelled_wall_clock"))
-                                            put(
-                                                "detail",
-                                                JsonPrimitive("tool execution exceeded the ${ToolRuntimeLimits.turnBudgetMs / 1000}s turn budget")
-                                            )
-                                        })))
-                                    }
+                                val remainingMs = activeToolTurnBudgetMs -
+                                    (android.os.SystemClock.elapsedRealtime() - turnStartMs)
+                                if (remainingMs <= 0L) {
+                                    Log.w(TAG, "generateText: ${toolDef.name} skipped — wall-clock budget already exceeded")
+                                    listOf(UIMessagePart.Text(json.encodeToString(buildJsonObject {
+                                        put("error", JsonPrimitive("tool_cancelled_wall_clock"))
+                                        put("detail", JsonPrimitive("turn budget exceeded before tool started"))
+                                    })))
+                                } else {
+                                    withTimeoutOrNull(remainingMs) { toolDef.execute(args) }
+                                        ?: run {
+                                            Log.w(TAG, "generateText: ${toolDef.name} cancelled — wall-clock budget exhausted mid-execution")
+                                            listOf(UIMessagePart.Text(json.encodeToString(buildJsonObject {
+                                                put("error", JsonPrimitive("tool_cancelled_wall_clock"))
+                                                put(
+                                                    "detail",
+                                                    JsonPrimitive("tool execution exceeded the ${activeToolTurnBudgetMs / 1000}s turn budget")
+                                                )
+                                            })))
+                                        }
+                                }
                             }
                             // Upstream tool-output truncation: when the workspace shell is
                             // available, oversized text output is spilled to /tool_outputs/

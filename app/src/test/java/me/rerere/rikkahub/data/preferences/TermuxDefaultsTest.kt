@@ -44,9 +44,11 @@ class TermuxDefaultsTest {
     // --- clampTurnBudgetMs ----------------------------------------------------------------
 
     @Test
-    fun turnBudget_belowFloor_snapsToMin() {
-        assertEquals(TermuxDefaults.MIN_TURN_BUDGET_MS,
+    fun turnBudget_zeroMeansUnlimited_andBelowFloorSnapsToMin() {
+        assertEquals(TermuxDefaults.UNLIMITED_TURN_BUDGET_MS,
             TermuxDefaults.clampTurnBudgetMs(0L))
+        assertEquals(TermuxDefaults.MIN_TURN_BUDGET_MS,
+            TermuxDefaults.clampTurnBudgetMs(-1L))
         assertEquals(TermuxDefaults.MIN_TURN_BUDGET_MS,
             TermuxDefaults.clampTurnBudgetMs(TermuxDefaults.MIN_TURN_BUDGET_MS - 1L))
     }
@@ -174,7 +176,7 @@ class TermuxDefaultsTest {
 
     @Test
     fun maxToolSteps_clampsToItsBounds() {
-        assertEquals(TermuxDefaults.MIN_MAX_TOOL_STEPS, TermuxDefaults.clampMaxToolSteps(0))
+        assertEquals(TermuxDefaults.UNLIMITED_MAX_TOOL_STEPS, TermuxDefaults.clampMaxToolSteps(0))
         assertEquals(TermuxDefaults.MIN_MAX_TOOL_STEPS, TermuxDefaults.clampMaxToolSteps(-5))
         assertEquals(TermuxDefaults.MAX_MAX_TOOL_STEPS, TermuxDefaults.clampMaxToolSteps(10_000))
         assertEquals(200, TermuxDefaults.clampMaxToolSteps(200))

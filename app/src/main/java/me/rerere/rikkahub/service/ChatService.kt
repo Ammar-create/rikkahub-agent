@@ -1457,7 +1457,14 @@ class ChatService(
             modelCanSeeImages = Modality.IMAGE in model.inputModalities,
         )
         addAll(localTools.getTools(assistant.localTools, invocationCtx))
-        addAll(createWorkspaceToolsIfReady(assistant.workspaceId?.toString(), conversation.workspaceCwd))
+        addAll(
+            createWorkspaceToolsIfReady(
+                workspaceId = assistant.workspaceId?.toString(),
+                cwd = conversation.workspaceCwd,
+                conversationId = conversationId,
+                isHeadless = invocationCtx.isHeadless,
+            )
+        )
         if (assistant.enabledSkills.isNotEmpty()) {
             addAll(
                 createSkillTools(
@@ -1737,7 +1744,14 @@ class ChatService(
                         modelCanSeeImages = Modality.IMAGE in model.inputModalities,
                     )
                     addAll(localTools.getTools(assistant.localTools, invocationCtx))
-                    addAll(createWorkspaceToolsIfReady(assistant.workspaceId?.toString(), conversation.workspaceCwd))
+                    addAll(
+                        createWorkspaceToolsIfReady(
+                            workspaceId = assistant.workspaceId?.toString(),
+                            cwd = conversation.workspaceCwd,
+                            conversationId = conversationId,
+                            isHeadless = invocationCtx.isHeadless,
+                        )
+                    )
                     if (assistant.enabledSkills.isNotEmpty()) {
                         addAll(
                             createSkillTools(
@@ -2007,7 +2021,12 @@ class ChatService(
         }
     }
 
-    private suspend fun createWorkspaceToolsIfReady(workspaceId: String?, cwd: String? = null): List<Tool> {
+    private suspend fun createWorkspaceToolsIfReady(
+        workspaceId: String?,
+        cwd: String? = null,
+        conversationId: Uuid? = null,
+        isHeadless: Boolean = false,
+    ): List<Tool> {
         if (workspaceId.isNullOrBlank()) return emptyList()
         val workspace = workspaceRepository.getById(workspaceId) ?: return emptyList()
         if (workspace.shellStatus != WorkspaceShellStatus.READY.name) {
@@ -2017,7 +2036,54 @@ class ChatService(
             )
             return emptyList()
         }
-        return createWorkspaceTools(workspaceId, workspaceRepository, cwd)
+        val onBackgroundTaskExit: ((me.rerere.workspace.BackgroundStatus) -> Unit)? =
+            if (conversationId != null && !isHeadless) {
+                { bgStatus ->
+                    val exitCode = bgStatus.exitCode ?: -1
+                    val succeeded = exitCode == 0
+                    val durationSec = ((bgStatus.finishedAtMillis ?: System.currentTimeMillis()) - bgStatus.startedAtMillis)
+                        .coerceAtLeast(0L) / 1_000L
+                    val labelPart = bgStatus.label?.let { " ($it)" }.orEmpty()
+                    val stdoutTail = bgStatus.stdout.takeLast(3_000).trim()
+                    val stderrTail = bgStatus.stderr.takeLast(3_000).trim()
+                    val messageText = buildString {
+                        if (succeeded) {
+                            appendLine("[Background task finished] ${bgStatus.id}$labelPart")
+                        } else {
+                            appendLine("[Background task failed] ${bgStatus.id}$labelPart (exit code $exitCode)")
+                        }
+                        appendLine("Command: ${bgStatus.command}")
+                        appendLine("Duration: ${durationSec}s")
+                        if (stderrTail.isNotEmpty()) {
+                            appendLine()
+                            appendLine("stderr (tail):")
+                            appendLine(stderrTail)
+                        }
+                        if (stdoutTail.isNotEmpty()) {
+                            appendLine()
+                            appendLine("stdout (tail):")
+                            appendLine(stdoutTail)
+                        }
+                        if (bgStatus.stdout.length > 3_000 || bgStatus.stderr.length > 3_000 || bgStatus.droppedStdout > 0 || bgStatus.droppedStderr > 0) {
+                            appendLine()
+                            append("Use workspace_background_status(id="${bgStatus.id}") for full captured output.")
+                        }
+                    }.trim()
+                    sendMessage(
+                        conversationId = conversationId,
+                        content = listOf(UIMessagePart.Text(messageText)),
+                        answer = true,
+                    )
+                }
+            } else {
+                null
+            }
+        return createWorkspaceTools(
+            workspaceId = workspaceId,
+            workspaceRepository = workspaceRepository,
+            cwd = cwd,
+            onBackgroundTaskExit = onBackgroundTaskExit,
+        )
     }
 
     // ---- 检查无效消息 ----

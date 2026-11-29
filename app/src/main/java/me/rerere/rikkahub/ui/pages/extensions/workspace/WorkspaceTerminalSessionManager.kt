@@ -10,6 +10,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
@@ -17,6 +18,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.rerere.rikkahub.AppScope
+import me.rerere.rikkahub.service.TerminalWakeLockService
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -34,6 +36,33 @@ class WorkspaceTerminalSessionManager internal constructor(
     private val workspaceStates = MutableStateFlow<Map<String, WorkspaceTerminalTabsState>>(emptyMap())
     private val nextTabId = AtomicLong(1)
     private val creationJobs = mutableMapOf<String, Job>()
+
+    val isWakeLockHeld: StateFlow<Boolean>
+        get() = TerminalWakeLockService.isHeld
+
+    fun totalOpenSessionCount(): Int =
+        workspaceStates.value.values.sumOf { it.tabs.size }
+
+    fun setWakeLockEnabled(enabled: Boolean): Boolean {
+        return if (enabled) {
+            TerminalWakeLockService.start(appContext, totalOpenSessionCount().coerceAtLeast(1))
+        } else {
+            TerminalWakeLockService.stop(appContext)
+            false
+        }
+    }
+
+    fun toggleWakeLock(): Boolean = setWakeLockEnabled(!isWakeLockHeld.value)
+
+    private fun syncWakeLockWithSessions() {
+        if (!TerminalWakeLockService.isHeld.value) return
+        val count = totalOpenSessionCount()
+        if (count <= 0) {
+            TerminalWakeLockService.stop(appContext)
+        } else {
+            TerminalWakeLockService.updateSessionCount(appContext, count)
+        }
+    }
 
     internal fun observeWorkspace(root: String): Flow<WorkspaceTerminalTabsState> =
         workspaceStates
@@ -80,6 +109,7 @@ class WorkspaceTerminalSessionManager internal constructor(
             tab.client.terminalView = null
             tab.session.finishIfRunning()
         }
+        syncWakeLockWithSessions()
     }
 
     /**
@@ -96,6 +126,7 @@ class WorkspaceTerminalSessionManager internal constructor(
             tab.client.terminalView = null
             tab.session.finishIfRunning()
         }
+        syncWakeLockWithSessions()
     }
 
     private fun launchCreateTab(root: String, onlyIfEmpty: Boolean, shellCompatibilityMode: Boolean) {
@@ -188,7 +219,159 @@ class WorkspaceTerminalSessionManager internal constructor(
                 nextTabNumber = tabNumber + 1,
             )
         }
+        syncWakeLockWithSessions()
     }
+
+    // --- Agent-facing live PTY session inspection & control --------------------------------
+
+    fun listSessions(root: String): List<TerminalSessionSummary> {
+        val state = currentState(root)
+        return state.tabs.map { tab -> tab.toSummary(selectedTabId = state.selectedTabId) }
+    }
+
+    fun readSessionTranscript(
+        root: String,
+        tabId: Long? = null,
+        tailLines: Int = 80,
+    ): Result<TerminalTranscriptSnapshot> = runCatching {
+        val state = currentState(root)
+        val tab = resolveTab(state, tabId)
+            ?: error(
+                if (tabId != null) "Terminal tab $tabId not found in this workspace."
+                else "No open terminal tabs in this workspace. Create one with workspace_terminal_create first."
+            )
+        val boundedTail = tailLines.coerceIn(1, 500)
+        val emulator = tab.session.emulator
+        if (emulator == null) {
+            return@runCatching TerminalTranscriptSnapshot(
+                session = tab.toSummary(state.selectedTabId),
+                lines = emptyList(),
+                totalLines = 0,
+                truncated = false,
+            )
+        }
+        val screen = emulator.getScreen()
+        val columns = emulator.mColumns
+        val rows = emulator.mRows
+        val minRow = -screen.activeTranscriptRows
+        val maxRow = rows - 1
+        val rawLines = ArrayList<String>((maxRow - minRow + 1).coerceAtLeast(0))
+        for (r in minRow..maxRow) {
+            val line = runCatching { screen.getSelectedText(0, r, columns - 1, r) }.getOrDefault("")
+            rawLines.add(line.trimEnd())
+        }
+        // Drop trailing blank screen rows below the cursor
+        while (rawLines.isNotEmpty() && rawLines.last().isEmpty()) {
+            rawLines.removeAt(rawLines.lastIndex)
+        }
+        val total = rawLines.size
+        val slice = if (total > boundedTail) rawLines.takeLast(boundedTail) else rawLines
+        TerminalTranscriptSnapshot(
+            session = tab.toSummary(state.selectedTabId),
+            lines = slice,
+            totalLines = total,
+            truncated = total > boundedTail,
+        )
+    }
+
+    fun sendToSession(
+        root: String,
+        tabId: Long? = null,
+        input: String? = null,
+        pressEnter: Boolean = true,
+        specialKey: String? = null,
+    ): Result<TerminalSessionSummary> = runCatching {
+        val state = currentState(root)
+        val tab = resolveTab(state, tabId)
+            ?: error(
+                if (tabId != null) "Terminal tab $tabId not found in this workspace."
+                else "No open terminal tabs in this workspace. Create one with workspace_terminal_create first."
+            )
+        require(!tab.finished && tab.session.isRunning) {
+            "Terminal tab ${tab.id} has already exited."
+        }
+        if (tab.session.emulator == null) {
+            tab.session.updateSize(DEFAULT_HEADLESS_COLS, DEFAULT_HEADLESS_ROWS)
+        }
+        val keySequence = when (specialKey?.trim()?.lowercase()) {
+            null, "" -> null
+            "ctrl_c", "ctrl-c", "sigint" -> ""
+            "ctrl_d", "ctrl-d", "eof" -> ""
+            "ctrl_z", "ctrl-z", "sigtstp" -> ""
+            "ctrl_l", "ctrl-l" -> ""
+            "enter", "return" -> "
+"
+            "tab" -> "	"
+            "esc", "escape" -> ""
+            "up" -> "[A"
+            "down" -> "[B"
+            "right" -> "[C"
+            "left" -> "[D"
+            else -> error("Unsupported special_key: '$specialKey'. Supported: ctrl_c, ctrl_d, ctrl_z, ctrl_l, enter, tab, esc, up, down, left, right.")
+        }
+        val payload = buildString {
+            if (!input.isNullOrEmpty()) {
+                append(input)
+                if (pressEnter) append("
+")
+            }
+            if (keySequence != null) {
+                append(keySequence)
+            }
+        }
+        require(payload.isNotEmpty()) { "Provide either input text or special_key." }
+        val bytes = payload.toByteArray()
+        tab.session.write(bytes, 0, bytes.size)
+        tab.toSummary(state.selectedTabId)
+    }
+
+    suspend fun createSessionForAgent(
+        root: String,
+        shellCompatibilityMode: Boolean,
+        initialCommand: String? = null,
+    ): Result<TerminalSessionSummary> = runCatching {
+        withContext(Dispatchers.Main.immediate) {
+            creationJobs[root]?.join()
+            val beforeIds = currentState(root).tabs.map { it.id }.toSet()
+            createTab(root = root, onlyIfEmpty = false, shellCompatibilityMode = shellCompatibilityMode)
+            val afterState = currentState(root)
+            val newTab = afterState.tabs.lastOrNull { it.id !in beforeIds }
+                ?: error("Failed to create terminal session (workspace rootfs may not be ready).")
+            if (newTab.session.emulator == null) {
+                newTab.session.updateSize(DEFAULT_HEADLESS_COLS, DEFAULT_HEADLESS_ROWS)
+            }
+            val cmd = initialCommand?.trim()?.takeIf { it.isNotEmpty() }
+            if (cmd != null) {
+                val bytes = "$cmd
+".toByteArray()
+                newTab.session.write(bytes, 0, bytes.size)
+            }
+            newTab.toSummary(afterState.selectedTabId)
+        }
+    }
+
+    fun closeSessionForAgent(root: String, tabId: Long): Boolean {
+        val exists = currentState(root).tabs.any { it.id == tabId }
+        if (!exists) return false
+        closeTab(root, tabId)
+        return true
+    }
+
+    private fun resolveTab(state: WorkspaceTerminalTabsState, tabId: Long?): WorkspaceTerminalTab? {
+        if (tabId != null) return state.tabs.firstOrNull { it.id == tabId }
+        return state.tabs.firstOrNull { it.id == state.selectedTabId } ?: state.tabs.firstOrNull()
+    }
+
+    private fun WorkspaceTerminalTab.toSummary(selectedTabId: Long?): TerminalSessionSummary =
+        TerminalSessionSummary(
+            tabId = id,
+            tabNumber = number,
+            title = title ?: "Tab $number",
+            running = !finished && session.isRunning,
+            finished = finished,
+            selected = id == selectedTabId,
+            pid = runCatching { session.pid }.getOrDefault(-1),
+        )
 
     private fun updateTitle(root: String, tabId: Long, title: String?) {
         val normalizedTitle = title?.trim()?.takeIf { it.isNotEmpty() }
@@ -231,8 +414,27 @@ class WorkspaceTerminalSessionManager internal constructor(
 
     private companion object {
         const val TAG = "WorkspaceTerminalManager"
+        const val DEFAULT_HEADLESS_COLS = 100
+        const val DEFAULT_HEADLESS_ROWS = 32
     }
 }
+
+data class TerminalSessionSummary(
+    val tabId: Long,
+    val tabNumber: Int,
+    val title: String,
+    val running: Boolean,
+    val finished: Boolean,
+    val selected: Boolean,
+    val pid: Int,
+)
+
+data class TerminalTranscriptSnapshot(
+    val session: TerminalSessionSummary,
+    val lines: List<String>,
+    val totalLines: Int,
+    val truncated: Boolean,
+)
 
 internal data class WorkspaceTerminalTabsState(
     val tabs: List<WorkspaceTerminalTab> = emptyList(),

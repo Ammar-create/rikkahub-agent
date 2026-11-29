@@ -243,7 +243,14 @@ class WorkspaceManager(
      * [backgroundStatus]/[killBackground]. Throws IllegalStateException if [root] is
      * already at the running-process cap.
      */
-    fun startBackground(root: String, command: String, cwd: String = ""): BackgroundStatus =
+    fun startBackground(
+        root: String,
+        command: String,
+        cwd: String = "",
+        mode: BackgroundTaskMode = BackgroundTaskMode.SERVICE,
+        label: String? = null,
+        onExit: ((BackgroundStatus) -> Unit)? = null,
+    ): BackgroundStatus =
         synchronized(backgroundLifecycleLock) {
             require(command.isNotBlank()) { "Command is required" }
             val workingDir = resolveCommandWorkingDir(root, cwd)
@@ -260,7 +267,15 @@ class WorkspaceManager(
                     timeoutMillis = 0L,
                 )
             )
-            background.start(root, process, command, cwd)
+            background.start(
+                root = root,
+                process = process,
+                command = command,
+                cwd = cwd,
+                mode = mode,
+                label = label,
+                onExit = onExit,
+            )
         }
 
     fun backgroundStatus(root: String, id: String): BackgroundStatus? = background.status(root, id)

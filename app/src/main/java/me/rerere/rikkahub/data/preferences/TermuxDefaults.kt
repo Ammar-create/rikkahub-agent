@@ -17,18 +17,19 @@ object TermuxDefaults {
 
     // --- Per-turn wall-clock budget (app-wide) ---------------------------------------------
     // Default is 10 min matching the constant that was in GenerationHandler.kt.
+    // 0L disables the wall-clock cap (Unlimited); individual tools still keep their own timeouts.
+    const val UNLIMITED_TURN_BUDGET_MS = 0L
     /** Default per-turn wall-clock budget in ms. */
-    const val DEFAULT_TURN_BUDGET_MS = 10L * 60L * 1_000L  // 10 min
-    const val MIN_TURN_BUDGET_MS     =  1L * 60L * 1_000L  //  1 min
-    const val MAX_TURN_BUDGET_MS     = 60L * 60L * 1_000L  // 60 min
+    const val DEFAULT_TURN_BUDGET_MS   = 10L * 60L * 1_000L        // 10 min
+    const val MIN_TURN_BUDGET_MS       =  1L * 60L * 1_000L        //  1 min
+    const val MAX_TURN_BUDGET_MS       = 24L * 60L * 60L * 1_000L  // 24 hours (1,440 min)
 
     // --- Per-turn tool-call step cap (app-wide) --------------------------------------------
-    // Default is the 32 that used to be GenerationHandler's hardcoded maxSteps. The ceiling is
-    // the backstop: the wall-clock turn budget is the primary limit, so this only has to stop a
-    // runaway loop from iterating without bound.
-    const val DEFAULT_MAX_TOOL_STEPS = 32
-    const val MIN_MAX_TOOL_STEPS     =  1
-    const val MAX_MAX_TOOL_STEPS     = 500
+    // 0 disables the step cap (Unlimited); loop-guard still stops genuinely stuck loops.
+    const val UNLIMITED_MAX_TOOL_STEPS = 0
+    const val DEFAULT_MAX_TOOL_STEPS   = 32
+    const val MIN_MAX_TOOL_STEPS       = 1
+    const val MAX_MAX_TOOL_STEPS       = 5_000
 
     // --- Verify smoke-test timeout ---------------------------------------------------------
     const val DEFAULT_VERIFY_TIMEOUT_MS =  8_000L   //  8 s
@@ -61,10 +62,12 @@ object TermuxDefaults {
         ms.coerceIn(MIN_COMMAND_TIMEOUT_MS, MAX_COMMAND_TIMEOUT_MS)
 
     fun clampTurnBudgetMs(ms: Long): Long =
-        ms.coerceIn(MIN_TURN_BUDGET_MS, MAX_TURN_BUDGET_MS)
+        if (ms == UNLIMITED_TURN_BUDGET_MS) UNLIMITED_TURN_BUDGET_MS
+        else ms.coerceIn(MIN_TURN_BUDGET_MS, MAX_TURN_BUDGET_MS)
 
     fun clampMaxToolSteps(steps: Int): Int =
-        steps.coerceIn(MIN_MAX_TOOL_STEPS, MAX_MAX_TOOL_STEPS)
+        if (steps == UNLIMITED_MAX_TOOL_STEPS) UNLIMITED_MAX_TOOL_STEPS
+        else steps.coerceIn(MIN_MAX_TOOL_STEPS, MAX_MAX_TOOL_STEPS)
 
     fun clampVerifyTimeoutMs(ms: Long): Long =
         ms.coerceIn(MIN_VERIFY_TIMEOUT_MS, MAX_VERIFY_TIMEOUT_MS)
