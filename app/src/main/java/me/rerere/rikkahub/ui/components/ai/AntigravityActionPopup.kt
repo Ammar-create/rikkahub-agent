@@ -644,7 +644,7 @@ fun ContextBreakdownDialog(
                     }
                     is UIMessagePart.Tool -> {
                         toolCalls++
-                        toolChars += part.arguments.length
+                        toolChars += part.input.length
                         part.output.forEach { out ->
                             if (out is UIMessagePart.Text) toolChars += out.text.length
                         }

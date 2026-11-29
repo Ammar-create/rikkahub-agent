@@ -10,6 +10,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
@@ -23,6 +24,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
@@ -1012,7 +1014,7 @@ class ChatService(
         loopStates.update { it - conversationId }
     }
 
-    fun compactNow(conversationId: Uuid, @Suppress("UNUSED_PARAMETER") focus: String? = null) {
+    fun compactNow(conversationId: Uuid, focus: String? = null) {
         appScope.launch(Dispatchers.IO) {
             val session = getOrCreateSession(conversationId)
             val settings = settingsStore.settingsFlow.first()
@@ -1038,6 +1040,9 @@ class ChatService(
                     val targetTokens = settings.getContextCompactionTargetTokens(
                         compactionContextLength(settings, model),
                     )
+                    val focusPrompt = focus?.trim()?.takeIf { it.isNotEmpty() }
+                        ?.let { "Prioritize preserving details related to: $it" }
+                        .orEmpty()
                     var created: ConversationCompaction? = null
                     recordAutoCompactionIfCreated(
                         createAutomaticCompaction(
@@ -1046,6 +1051,7 @@ class ChatService(
                             settings = settings,
                             targetTokens = targetTokens,
                             keepRecentToolCalls = settings.autoCompactionKeepRecentToolCalls,
+                            additionalPrompt = focusPrompt,
                         )
                     ) { created = it }
                     if (created == null) {
@@ -1775,7 +1781,10 @@ class ChatService(
             org.koin.java.KoinJavaComponent.getKoin().get<ActionRepository>().currentMode(conversationId) == AgentMode.PLAN
         }.getOrDefault(false)
 
-    private fun applyPlanModeTools(conversationId: Uuid, tools: List<Tool>): List<Tool> {
+    private suspend fun applyPlanModeTools(conversationId: Uuid, tools: List<Tool>): List<Tool> {
+        runCatching {
+            org.koin.java.KoinJavaComponent.getKoin().get<ActionRepository>().awaitLoaded()
+        }
         var result = if (isPlanModeActive(conversationId)) {
             val filtered = tools.filterNot { it.name in PLAN_MODE_BLOCKED_TOOL_NAMES }
             if (filtered.any { it.name == SUBMIT_PLAN_TOOL_NAME }) filtered else filtered + createSubmitPlanTool()
@@ -2836,6 +2845,7 @@ class ChatService(
         targetTokens: Int,
         keepRecentToolCalls: Int,
         maxTailTokens: Int? = null,
+        additionalPrompt: String = "",
     ): ConversationCompaction? {
         if (conversation.messageNodes.size < 2) {
             throw IllegalStateException(context.getString(R.string.chat_page_compress_not_enough_messages))
@@ -2888,7 +2898,7 @@ class ChatService(
             settings = settings,
             messagesToCompress = messagesToCompress,
             rawTailStartIndex = rawTailStartIndex,
-            additionalPrompt = "",
+            additionalPrompt = additionalPrompt,
             targetTokens = targetTokens.coerceAtLeast(1),
             isAuto = true,
         )

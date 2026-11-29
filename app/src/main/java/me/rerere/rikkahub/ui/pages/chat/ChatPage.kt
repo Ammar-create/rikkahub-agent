@@ -60,6 +60,7 @@ import me.rerere.hugeicons.stroke.LeftToRightListBullet
 import me.rerere.hugeicons.stroke.Menu03
 import me.rerere.hugeicons.stroke.MessageAdd01
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.datastore.getCurrentAssistant
@@ -378,7 +379,7 @@ private fun ChatPageContent(
                                 val artifactId = "plan_${planTool.toolCallId}"
                                 if (artifactId !in existingIds) {
                                     runCatching {
-                                        val obj = kotlinx.serialization.json.Json.parseToJsonElement(planTool.arguments)
+                                        val obj = kotlinx.serialization.json.Json.parseToJsonElement(planTool.input)
                                             as? kotlinx.serialization.json.JsonObject
                                         val title = (obj?.get("title") as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()
                                         val summary = (obj?.get("summary") as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()

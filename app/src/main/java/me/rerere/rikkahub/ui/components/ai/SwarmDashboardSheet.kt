@@ -44,13 +44,14 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SecondaryTabRow
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -202,7 +203,10 @@ fun SwarmDashboardSheet(
     onOpenConfig: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberBottomSheetState(
+        initialValue = SheetValue.Hidden,
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+    )
     var selectedTab by remember { mutableIntStateOf(0) }
     val activeMemberCount = state.members.count { it.status != SwarmMemberStatus.RETIRED }
 
@@ -272,7 +276,7 @@ fun SwarmDashboardSheet(
             }
 
             // 3 Tabs: Board N · Members N · Graph
-            TabRow(
+            SecondaryTabRow(
                 selectedTabIndex = selectedTab,
                 containerColor = Color.Transparent,
             ) {
@@ -779,7 +783,7 @@ private fun SwarmGraphTab(state: SwarmSessionState) {
                         val strokeWidth = (1.5f + count * 0.9f).coerceAtMost(5.5f)
                         val path = Path().apply {
                             moveTo(from.x, from.y)
-                            quadraticTo(ctrl.x, ctrl.y, to.x, to.y)
+                            quadraticBezierTo(ctrl.x, ctrl.y, to.x, to.y)
                         }
                         drawPath(
                             path = path,

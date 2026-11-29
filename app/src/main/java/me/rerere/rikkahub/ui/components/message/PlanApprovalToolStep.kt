@@ -35,10 +35,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -68,7 +69,7 @@ import me.rerere.rikkahub.ui.components.richtext.MarkdownBlock
 import me.rerere.rikkahub.ui.components.ui.ChainOfThoughtScope
 import me.rerere.rikkahub.ui.components.ui.ControlledChainOfThoughtStep
 import me.rerere.rikkahub.ui.components.ui.DotLoading
-import me.rerere.rikkahub.ui.components.ui.shimmer
+import me.rerere.rikkahub.ui.modifier.shimmer
 
 private data class ParsedPlanPayload(
     val title: String,
@@ -105,9 +106,9 @@ internal fun ChainOfThoughtScope.PlanApprovalToolStep(
         parsePlanDecision(answeredState?.answer)
     }
 
-    val plan = remember(tool.arguments) {
+    val plan = remember(tool.input) {
         runCatching {
-            val obj = Json.parseToJsonElement(tool.arguments).jsonObject
+            val obj = Json.parseToJsonElement(tool.input).jsonObject
             ParsedPlanPayload(
                 title = obj["title"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
                     ?: "Implementation Plan",
@@ -119,7 +120,7 @@ internal fun ChainOfThoughtScope.PlanApprovalToolStep(
             ParsedPlanPayload(
                 title = "Implementation Plan",
                 summary = "",
-                planMarkdown = tool.arguments,
+                planMarkdown = tool.input,
                 steps = emptyList(),
             )
         }
@@ -340,7 +341,10 @@ internal fun ChainOfThoughtScope.PlanApprovalToolStep(
     )
 
     if (showFullPlanSheet) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val sheetState = rememberBottomSheetState(
+            initialValue = SheetValue.Hidden,
+            enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+        )
         var sheetFeedback by remember { mutableStateOf(revisionInput) }
         var showSheetFeedback by remember { mutableStateOf(false) }
 

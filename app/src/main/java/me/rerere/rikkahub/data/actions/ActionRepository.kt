@@ -5,6 +5,7 @@ import android.util.Log
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -13,9 +14,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
@@ -53,17 +52,11 @@ class ActionRepository(private val context: Context) {
     val actions: StateFlow<List<AgentAction>> = _actions.asStateFlow()
 
     private val conversationModes = MutableStateFlow<Map<Uuid, AgentMode>>(emptyMap())
+    private val initialLoadComplete = CompletableDeferred<Unit>()
 
     init {
-        // Seed persisted modes synchronously so a chat left in PLAN mode never wakes up
-        // with editing tools unlocked after an app restart.
-        runCatching {
-            val initialPrefs = runBlocking(Dispatchers.IO) { store.data.first() }
-            val initialPayload = decodePayload(initialPrefs[payloadKey])
-            _payload.value = initialPayload
-            _actions.value = mergeActions(initialPayload)
-            conversationModes.value = decodeModes(initialPrefs[modesKey])
-        }
+        // Warm DataStore asynchronously on Dispatchers.IO so first UI composition never stalls.
+        // Suspend callers (ChatService) can await [awaitLoaded] before inspecting mode.
         scope.launch {
             store.data
                 .map { prefs -> decodePayload(prefs[payloadKey]) to decodeModes(prefs[modesKey]) }
@@ -72,8 +65,13 @@ class ActionRepository(private val context: Context) {
                     _payload.value = payload
                     _actions.value = mergeActions(payload)
                     conversationModes.value = modes
+                    initialLoadComplete.complete(Unit)
                 }
         }
+    }
+
+    suspend fun awaitLoaded() {
+        initialLoadComplete.await()
     }
 
     fun isBuiltInCustomized(id: String): Boolean = id in _payload.value.builtInOverrides
