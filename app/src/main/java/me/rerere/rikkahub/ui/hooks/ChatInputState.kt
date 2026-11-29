@@ -13,15 +13,26 @@ import kotlin.uuid.Uuid
 class ChatInputState {
     val textContent = TextFieldState()
     var messageContent by mutableStateOf(listOf<UIMessagePart>())
-    var selectedBadge by mutableStateOf<SelectedComposerBadge?>(null)
+    var selectedBadges by mutableStateOf<List<SelectedComposerBadge>>(emptyList())
     var editingMessage by mutableStateOf<Uuid?>(null)
     private var editingParts: List<UIMessagePart>? = null
     private var editingAttachmentUrls: Set<String> = emptySet()
 
+    fun addBadge(badge: SelectedComposerBadge) {
+        if (selectedBadges.any { it.trigger.equals(badge.trigger, ignoreCase = true) && it.isSkill == badge.isSkill }) {
+            return
+        }
+        selectedBadges = selectedBadges + badge
+    }
+
+    fun removeBadge(badge: SelectedComposerBadge) {
+        selectedBadges = selectedBadges.filterNot { it == badge }
+    }
+
     fun clearInput() {
         textContent.setTextAndPlaceCursorAtEnd("")
         messageContent = emptyList()
-        selectedBadge = null
+        selectedBadges = emptyList()
         editingMessage = null
         editingParts = null
         editingAttachmentUrls = emptySet()
@@ -94,7 +105,7 @@ class ChatInputState {
     }
 
     fun isEmpty(): Boolean {
-        return textContent.text.isBlank() && messageContent.isEmpty() && selectedBadge == null
+        return textContent.text.isBlank() && messageContent.isEmpty() && selectedBadges.isEmpty()
     }
 
     fun addImages(uris: List<Uri>) {

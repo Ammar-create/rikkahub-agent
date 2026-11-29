@@ -58,6 +58,7 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Cancel01
+import me.rerere.hugeicons.stroke.Folder01
 import me.rerere.hugeicons.stroke.LeftToRightListBullet
 import me.rerere.hugeicons.stroke.Menu03
 import me.rerere.hugeicons.stroke.MessageAdd01
@@ -86,6 +87,8 @@ import me.rerere.rikkahub.ui.components.ai.ActiveGoalBanner
 import me.rerere.rikkahub.ui.components.ai.ActiveLoopBanner
 import me.rerere.rikkahub.ui.components.ai.ArtifactsVaultSheet
 import me.rerere.rikkahub.ui.components.ai.BtwOverlayCard
+import me.rerere.rikkahub.ui.components.ai.ChatInspectorDrawerOverlay
+import me.rerere.rikkahub.ui.hooks.PendingChatMentionBus
 import me.rerere.rikkahub.ui.components.ai.ChatInput
 import me.rerere.rikkahub.ui.components.ai.ContextBreakdownDialog
 import me.rerere.rikkahub.ui.components.ai.SwarmDashboardSheet
@@ -323,6 +326,19 @@ private fun ChatPageContent(
     }
 
     TTSAutoPlay(vm = vm, setting = setting, conversation = conversation)
+    val actionRepository: ActionRepository = koinInject()
+    val artifactRepository: ArtifactRepository = koinInject()
+    val artifacts by remember(conversation.id, artifactRepository) {
+        artifactRepository.observeArtifacts(conversation.id)
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val agentMode by remember(conversation.id, actionRepository) {
+        actionRepository.modeFlow(conversation.id)
+    }.collectAsStateWithLifecycle(initialValue = AgentMode.AUTO)
+    val goalState by vm.goalState.collectAsStateWithLifecycle()
+    val loopState by vm.loopState.collectAsStateWithLifecycle()
+    val swarmState by vm.swarmState.collectAsStateWithLifecycle()
+    var showSwarmDashboard by remember { mutableStateOf(false) }
+    var showInspectorPanel by remember { mutableStateOf(false) }
 
     Surface(
         color = MaterialTheme.colorScheme.background,
@@ -337,6 +353,7 @@ private fun ChatPageContent(
                     bigScreen = bigScreen,
                     drawerState = drawerState,
                     previewMode = previewMode,
+                    onOpenInspector = { showInspectorPanel = true },
                     onNewChat = {
                         navigateToChatPage(navController)
                     },
@@ -348,16 +365,8 @@ private fun ChatPageContent(
             bottomBar = {
                 val messageQueue by vm.messageQueue.collectAsStateWithLifecycle()
                 val voiceState by vm.voiceSession.state.collectAsStateWithLifecycle()
-                val actionRepository: ActionRepository = koinInject()
-                val artifactRepository: ArtifactRepository = koinInject()
                 val skillManager: SkillManager = koinInject()
                 val actions by actionRepository.actions.collectAsStateWithLifecycle()
-                val artifacts by remember(conversation.id, artifactRepository) {
-                    artifactRepository.observeArtifacts(conversation.id)
-                }.collectAsStateWithLifecycle(initialValue = emptyList())
-                val agentMode by remember(conversation.id, actionRepository) {
-                    actionRepository.modeFlow(conversation.id)
-                }.collectAsStateWithLifecycle(initialValue = AgentMode.AUTO)
                 val installedSkills = remember(conversation.id) {
                     runCatching { skillManager.listSkills() }.getOrDefault(emptyList())
                 }
@@ -365,11 +374,20 @@ private fun ChatPageContent(
                 var showArtifactsSheet by remember { mutableStateOf(false) }
                 var artifactsInitialFilter by remember { mutableStateOf<ArtifactKind?>(null) }
                 var artifactsInitialItem by remember { mutableStateOf<ConversationArtifact?>(null) }
-                var showSwarmDashboard by remember { mutableStateOf(false) }
+                var hideSwarmBanner by remember { mutableStateOf(false) }
+                LaunchedEffect(swarmState?.id) {
+                    if (swarmState != null) hideSwarmBanner = false
+                }
+                val pendingWorkspaceMention by PendingChatMentionBus.pendingMention.collectAsStateWithLifecycle()
+                LaunchedEffect(pendingWorkspaceMention) {
+                    val mention = PendingChatMentionBus.consume()
+                    if (!mention.isNullOrBlank()) {
+                        val existing = inputState.textContent.text.toString()
+                        val spacer = if (existing.isEmpty() || existing.endsWith(" ") || existing.endsWith("\n")) "" else " "
+                        inputState.appendText(spacer + mention)
+                    }
+                }
                 val btwState by vm.btwState.collectAsStateWithLifecycle()
-                val goalState by vm.goalState.collectAsStateWithLifecycle()
-                val loopState by vm.loopState.collectAsStateWithLifecycle()
-                val swarmState by vm.swarmState.collectAsStateWithLifecycle()
 
                 // Auto-capture submitted plans into the Artifacts Vault
                 LaunchedEffect(conversation.currentMessages) {
@@ -433,6 +451,10 @@ private fun ChatPageContent(
                             state = activeSwarm,
                             onStopSwarm = { vm.stopSwarm() },
                             onOpenConfig = { navController.navigate(Screen.SettingSubAgents) },
+                            onOpenWorkerChat = { workerConvId ->
+                                showSwarmDashboard = false
+                                navController.navigate(Screen.Chat(id = workerConvId))
+                            },
                             onDismiss = { showSwarmDashboard = false },
                         )
                     }
@@ -440,9 +462,10 @@ private fun ChatPageContent(
 
                 Column(modifier = Modifier.fillMaxWidth()) {
                     SwarmLiveBanner(
-                        state = swarmState,
+                        state = if (hideSwarmBanner) null else swarmState,
                         onOpenBoard = { showSwarmDashboard = true },
                         onStopSwarm = { vm.stopSwarm() },
+                        onHideBanner = { hideSwarmBanner = true },
                     )
                     ActiveGoalBanner(
                         state = goalState,
@@ -606,10 +629,11 @@ private fun ChatPageContent(
                             )
                         } else {
                             val rawText = inputState.textContent.text.toString().trim()
-                            val badge = inputState.selectedBadge
+                            val badges = inputState.selectedBadges
                             val attachments = inputState.messageContent
                             val resolvedParts: List<UIMessagePart>? = when {
-                                badge != null && badge.isSkill -> {
+                                badges.size == 1 && badges[0].isSkill -> {
+                                    val badge = badges[0]
                                     val body = runCatching { skillManager.readSkillBody(badge.label) }.getOrNull()
                                     val expanded = actionRepository.expandSkillPrompt(badge.label, body, rawText)
                                     val meta = buildJsonObject {
@@ -623,7 +647,8 @@ private fun ChatPageContent(
                                     }
                                     listOf(UIMessagePart.Text(expanded, meta)) + attachments
                                 }
-                                badge != null -> {
+                                badges.size == 1 && !badges[0].isSkill -> {
+                                    val badge = badges[0]
                                     val action = badge.actionId?.let(actionRepository::findById)
                                         ?: actionRepository.findByTrigger(badge.trigger)
                                     if (action != null) {
@@ -637,9 +662,7 @@ private fun ChatPageContent(
                                                 null
                                             }
                                             ActionKind.ARTIFACTS -> {
-                                                artifactsInitialFilter = null
-                                                artifactsInitialItem = null
-                                                showArtifactsSheet = true
+                                                showInspectorPanel = true
                                                 null
                                             }
                                             ActionKind.GOAL -> {
@@ -700,6 +723,45 @@ private fun ChatPageContent(
                                     } else {
                                         inputState.getContents()
                                     }
+                                }
+                                badges.isNotEmpty() -> {
+                                    // Combine multiple stacked skills & prompt actions cleanly in one turn
+                                    val expandedBlocks = badges.mapNotNull { b ->
+                                        if (b.isSkill) {
+                                            val body = runCatching { skillManager.readSkillBody(b.label) }.getOrNull()
+                                            actionRepository.expandSkillPrompt(b.label, body, "")
+                                        } else {
+                                            val act = b.actionId?.let(actionRepository::findById)
+                                                ?: actionRepository.findByTrigger(b.trigger)
+                                            act?.let {
+                                                it.targetMode?.let { m -> AgentMode.fromId(m) }?.let { mode ->
+                                                    actionRepository.setMode(conversation.id, mode)
+                                                }
+                                                actionRepository.expandActionPrompt(it, "")
+                                            }
+                                        }
+                                    }
+                                    val combinedPrompt = buildString {
+                                        expandedBlocks.forEach { block ->
+                                            appendLine(block.trim())
+                                            appendLine()
+                                        }
+                                        if (rawText.isNotBlank()) {
+                                            append(rawText)
+                                        }
+                                    }.trim()
+                                    val labelCombined = badges.joinToString(" + ") { it.label }
+                                    val firstBadge = badges.first()
+                                    val meta = buildJsonObject {
+                                        put("rikkahub.action", buildJsonObject {
+                                            put("label", labelCombined)
+                                            put("icon_key", firstBadge.iconKey)
+                                            put("trigger", firstBadge.trigger)
+                                            put("user_text", rawText)
+                                            put("is_skill", badges.all { it.isSkill })
+                                        })
+                                    }
+                                    listOf(UIMessagePart.Text(combinedPrompt, meta)) + attachments
                                 }
                                 rawText.startsWith("/") -> {
                                     val parts = rawText.substring(1).split(Regex("\\s+"), limit = 2)
@@ -940,6 +1002,30 @@ private fun ChatPageContent(
                 onDismiss = { showFilesSheet = false },
             )
         }
+
+        ChatInspectorDrawerOverlay(
+            visible = showInspectorPanel,
+            workspaceId = assistant.workspaceId?.toString(),
+            messages = conversation.currentMessages,
+            artifacts = artifacts,
+            agentMode = agentMode,
+            goalState = goalState,
+            loopState = loopState,
+            swarmState = swarmState,
+            onClearGoal = { vm.clearGoal() },
+            onClearLoop = { vm.clearLoop() },
+            onOpenSwarmBoard = { showSwarmDashboard = true },
+            onStopSwarm = { vm.stopSwarm() },
+            onOpenWorkerChat = { workerConvId ->
+                navController.navigate(Screen.Chat(id = workerConvId))
+            },
+            onMentionPathInChat = { mentionText ->
+                val existing = inputState.textContent.text.toString()
+                val spacer = if (existing.isEmpty() || existing.endsWith(" ") || existing.endsWith("\n")) "" else " "
+                inputState.appendText(spacer + mentionText)
+            },
+            onDismiss = { showInspectorPanel = false },
+        )
     }
 }
 
@@ -1031,6 +1117,7 @@ private fun TopBar(
     drawerState: DrawerState,
     bigScreen: Boolean,
     previewMode: Boolean,
+    onOpenInspector: () -> Unit = {},
     onClickMenu: () -> Unit,
     onNewChat: () -> Unit,
 ) {
@@ -1090,6 +1177,14 @@ private fun TopBar(
             }
         },
         actions = {
+            IconButton(
+                onClick = {
+                    onOpenInspector()
+                }
+            ) {
+                Icon(HugeIcons.Folder01, stringResource(R.string.chat_inspector_title))
+            }
+
             IconButton(
                 onClick = {
                     onClickMenu()

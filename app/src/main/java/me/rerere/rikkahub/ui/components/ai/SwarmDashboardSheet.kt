@@ -21,9 +21,16 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -63,6 +70,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -84,6 +93,9 @@ import me.rerere.hugeicons.stroke.ArrowDown01
 import me.rerere.hugeicons.stroke.ArrowLeft01
 import me.rerere.hugeicons.stroke.ArrowRight01
 import me.rerere.hugeicons.stroke.ArrowUp01
+import me.rerere.hugeicons.stroke.Cancel01
+import me.rerere.hugeicons.stroke.Pause
+import me.rerere.hugeicons.stroke.Play
 import me.rerere.hugeicons.stroke.Settings03
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.swarm.SwarmMember
@@ -110,6 +122,7 @@ fun SwarmLiveBanner(
     state: SwarmSessionState?,
     onOpenBoard: () -> Unit,
     onStopSwarm: () -> Unit,
+    onHideBanner: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     AnimatedVisibility(
@@ -193,6 +206,17 @@ fun SwarmLiveBanner(
                             )
                         }
                     }
+                    IconButton(
+                        onClick = onHideBanner,
+                        modifier = Modifier.size(30.dp),
+                    ) {
+                        Icon(
+                            imageVector = HugeIcons.Cancel01,
+                            contentDescription = stringResource(R.string.actions_close),
+                            modifier = Modifier.size(15.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
         }
@@ -210,6 +234,7 @@ fun SwarmDashboardSheet(
     state: SwarmSessionState,
     onStopSwarm: () -> Unit,
     onOpenConfig: () -> Unit,
+    onOpenWorkerChat: ((String) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberBottomSheetState(
@@ -218,6 +243,15 @@ fun SwarmDashboardSheet(
     )
     var selectedTab by remember { mutableIntStateOf(0) }
     var inspectingMember by remember { mutableStateOf<SwarmMember?>(null) }
+    var isFullScreen by remember { mutableStateOf(false) }
+    val sheetHeightFraction by animateFloatAsState(
+        targetValue = if (isFullScreen) 0.95f else 0.70f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow,
+        ),
+        label = "swarm_sheet_height",
+    )
     val activeMemberCount = state.members.count { it.status != SwarmMemberStatus.RETIRED }
 
     ModalBottomSheet(
@@ -227,13 +261,28 @@ fun SwarmDashboardSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .fillMaxHeight(sheetHeightFraction)
+                .imePadding()
+                .navigationBarsPadding()
                 .padding(horizontal = 14.dp)
-                .padding(bottom = 24.dp),
+                .padding(bottom = 14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            // Header: pixel bee + title + Live indicator + Config/Stop actions
+            // Draggable Header: swipe up to expand to full screen, swipe down to collapse
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .pointerInput(Unit) {
+                        var delta = 0f
+                        detectVerticalDragGestures(
+                            onDragStart = { delta = 0f },
+                            onVerticalDrag = { _, dragAmount -> delta += dragAmount },
+                            onDragEnd = {
+                                if (delta < -36f) isFullScreen = true
+                                else if (delta > 48f && isFullScreen) isFullScreen = false
+                            },
+                        )
+                    },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 PixelBeeAvatar(role = SwarmRole.COORDINATOR, size = 28.dp)
@@ -265,6 +314,17 @@ fun SwarmDashboardSheet(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                }
+                IconButton(
+                    onClick = { isFullScreen = !isFullScreen },
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Icon(
+                        imageVector = if (isFullScreen) HugeIcons.ArrowDown01 else HugeIcons.ArrowUp01,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
                 IconButton(onClick = {
                     onDismiss()
@@ -346,12 +406,29 @@ fun SwarmDashboardSheet(
                             1 -> SwarmMembersTab(
                                 state = state,
                                 onSelectMember = { member ->
-                                    if (member.name != "coordinator" && !member.conversationId.isNullOrBlank()) {
-                                        inspectingMember = member
+                                    val convId = member.conversationId
+                                    if (member.name != "coordinator" && !convId.isNullOrBlank()) {
+                                        if (onOpenWorkerChat != null) {
+                                            onOpenWorkerChat(convId)
+                                        } else {
+                                            inspectingMember = member
+                                        }
                                     }
                                 },
                             )
-                            else -> SwarmGraphTab(state = state)
+                            else -> SwarmGraphTab(
+                                state = state,
+                                onSelectMember = { member ->
+                                    val convId = member.conversationId
+                                    if (member.name != "coordinator" && !convId.isNullOrBlank()) {
+                                        if (onOpenWorkerChat != null) {
+                                            onOpenWorkerChat(convId)
+                                        } else {
+                                            inspectingMember = member
+                                        }
+                                    }
+                                },
+                            )
                         }
                     }
                 }
@@ -825,7 +902,10 @@ private fun SwarmWorkerFeedView(
 }
 
 @Composable
-private fun SwarmGraphTab(state: SwarmSessionState) {
+private fun SwarmGraphTab(
+    state: SwarmSessionState,
+    onSelectMember: (SwarmMember) -> Unit = {},
+) {
     val totalPosts = state.posts.size
     var visibleCount by remember(totalPosts) { mutableIntStateOf(totalPosts) }
     var isPlaying by remember { mutableStateOf(false) }
@@ -898,10 +978,16 @@ private fun SwarmGraphTab(state: SwarmSessionState) {
             ) {
                 Icon(HugeIcons.ArrowLeft01, null, modifier = Modifier.size(16.dp))
             }
-            TextButton(
+            IconButton(
                 onClick = { isPlaying = !isPlaying },
+                modifier = Modifier.size(34.dp),
             ) {
-                Text(if (isPlaying) "⏸" else "▶")
+                Icon(
+                    imageVector = if (isPlaying) HugeIcons.Pause else HugeIcons.Play,
+                    contentDescription = if (isPlaying) "Pause" else "Play",
+                    modifier = Modifier.size(16.dp),
+                    tint = MaterialTheme.colorScheme.primary,
+                )
             }
             IconButton(
                 onClick = {
@@ -961,8 +1047,10 @@ private fun SwarmGraphTab(state: SwarmSessionState) {
             color = MaterialTheme.colorScheme.surfaceContainerLow,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
         ) {
-            Box(modifier = Modifier.fillMaxWidth()) {
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth().height(230.dp)) {
                 val nodes = displayedMembers
+                val boxWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+                val boxHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
                 val edgeWeights = remember(visiblePosts, expandAll) {
                     val counts = mutableMapOf<Pair<String, String>, Int>()
                     visiblePosts.forEach { post ->
@@ -1033,47 +1121,76 @@ private fun SwarmGraphTab(state: SwarmSessionState) {
                         }
                     }
 
-                    // Draw dashed pill-shaped nodes matching Antigravity Graph
-                    val dashEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
-                    nodes.forEach { member ->
-                        val pos = positions[member.name] ?: return@forEach
-                        val pillW = 96f
-                        val pillH = 34f
-                        val topLeft = Offset(pos.x - pillW / 2f, pos.y - pillH / 2f)
-                        drawRoundRect(
-                            color = nodeBg,
-                            topLeft = topLeft,
-                            size = Size(pillW, pillH),
-                            cornerRadius = CornerRadius(pillH / 2f, pillH / 2f),
-                        )
-                        drawRoundRect(
-                            color = if (member.status == SwarmMemberStatus.ACTIVE) activeEdgeColor else nodeStroke,
-                            topLeft = topLeft,
-                            size = Size(pillW, pillH),
-                            cornerRadius = CornerRadius(pillH / 2f, pillH / 2f),
-                            style = Stroke(width = 1.6f, pathEffect = dashEffect),
-                        )
-                        drawCircle(
-                            color = if (member.status == SwarmMemberStatus.ACTIVE) activeDotColor else nodeStroke,
-                            radius = 4f,
-                            center = Offset(topLeft.x + 14f, pos.y),
+                    // Node pills are rendered as interactive labeled overlays below
+                }
+
+                // Render labeled, tappable node pills at exact Canvas coordinates
+                val cx = boxWidthPx / 2f
+                val cy = boxHeightPx / 2f
+                val rx = (boxWidthPx * 0.34f).coerceAtLeast(60f)
+                val ry = (boxHeightPx * 0.32f).coerceAtLeast(44f)
+                val others = nodes.filter { it.name != "coordinator" }
+                val nodePositions = buildMap<String, Offset> {
+                    put("coordinator", Offset(cx, cy - ry))
+                    others.forEachIndexed { i, member ->
+                        val angle = if (others.size == 1) {
+                            PI / 2.0
+                        } else {
+                            val frac = i.toFloat() / (others.size - 1).coerceAtLeast(1)
+                            (PI * (0.92 - 0.84 * frac))
+                        }
+                        put(
+                            member.name,
+                            Offset(
+                                x = cx + (rx * cos(angle)).toFloat(),
+                                y = cy + (ry * sin(angle)).toFloat(),
+                            ),
                         )
                     }
                 }
 
-                // Overlay readable node name labels aligned to the graph
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                ) {
-                    Text(
-                        text = nodes.joinToString("  ·  ") { "@${it.name}" },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                nodes.forEach { member ->
+                    val pos = nodePositions[member.name] ?: return@forEach
+                    val isActive = member.status == SwarmMemberStatus.ACTIVE
+                    val canOpen = member.name != "coordinator" && !member.conversationId.isNullOrBlank()
+                    Surface(
+                        modifier = Modifier
+                            .offset {
+                                IntOffset(
+                                    x = (pos.x - 110f).toInt().coerceIn(4, (boxWidthPx - 140f).toInt().coerceAtLeast(4)),
+                                    y = (pos.y - 36f).toInt().coerceIn(4, (boxHeightPx - 64f).toInt().coerceAtLeast(4)),
+                                )
+                            }
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable(enabled = canOpen) { onSelectMember(member) },
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        border = BorderStroke(
+                            width = if (isActive) 1.5.dp else 1.dp,
+                            color = if (isActive) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.outlineVariant,
+                        ),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isActive) activeDotColor else nodeStroke),
+                            )
+                            Text(
+                                text = "@${member.name}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
             }
         }

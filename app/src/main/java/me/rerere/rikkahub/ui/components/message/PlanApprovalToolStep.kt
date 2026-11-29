@@ -45,6 +45,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -75,6 +76,7 @@ import me.rerere.rikkahub.R
 import me.rerere.rikkahub.ui.components.richtext.MarkdownBlock
 import me.rerere.rikkahub.ui.components.ui.ChainOfThoughtScope
 import me.rerere.rikkahub.ui.components.ui.DotLoading
+import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.ui.modifier.shimmer
 
 private data class ParsedPlanPayload(
@@ -133,7 +135,13 @@ internal fun ChainOfThoughtScope.PlanApprovalToolStep(
         }
     }
 
-    var expanded by remember { mutableStateOf(true) }
+    val autoCollapse = LocalSettings.current.displaySetting.autoCollapseCompletedCards
+    var expanded by remember { mutableStateOf(isPending || !autoCollapse) }
+    LaunchedEffect(isPending, decision, autoCollapse) {
+        if (!isPending && autoCollapse) {
+            expanded = false
+        }
+    }
     var showFullPlanSheet by remember { mutableStateOf(false) }
     var showInlineRevise by remember { mutableStateOf(false) }
     var revisionInput by remember { mutableStateOf("") }

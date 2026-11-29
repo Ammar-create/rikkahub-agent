@@ -51,8 +51,9 @@ fun createGoalUpdateTool(
     name = GOAL_UPDATE_TOOL_NAME,
     description = """
         Define or update the structured checklist of concrete milestones for the active /goal.
-        Call this at the start of a /goal to formulate your own verifiable milestones (2-6 items),
-        and call it again as you complete milestones to keep the user's live goal tracker up to date.
+        Call this FIRST to formulate 2-6 verifiable milestones, and call it IMMEDIATELY after
+        finishing EACH individual milestone (before starting the next one) to mark that milestone
+        done=true and update status_note. Never batch multiple milestone check-offs at the end.
     """.trimIndent().replace("\n", " "),
     parameters = {
         InputSchema.Obj(
@@ -168,7 +169,7 @@ fun buildGoalModeSystemAddendum(state: ActiveGoalState): String = buildString {
         }
     }
     appendLine("Rules:")
-    appendLine("- Work autonomously through the milestones in order, calling `goal_update` as you check off completed milestones.")
+    appendLine("- CRITICAL: Immediately after completing EACH individual milestone — BEFORE starting the next milestone — you MUST call `goal_update` to mark that milestone `done: true` and set `status_note` to the next milestone. Never wait until the end to check off multiple milestones in one batch.")
     appendLine("- When every milestone is verified against real tool output, call `goal_complete` with a concise summary.")
     appendLine("- If genuinely blocked on missing user input or credentials, use `ask_user` instead of guessing.")
     append("</active-goal>")

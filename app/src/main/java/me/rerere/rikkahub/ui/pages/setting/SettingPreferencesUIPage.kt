@@ -246,6 +246,18 @@ fun SettingPreferencesUIPage(vm: SettingVM = koinViewModel()) {
                         },
                     )
                     item(
+                        headlineContent = { Text(stringResource(R.string.setting_display_page_auto_collapse_cards_title)) },
+                        supportingContent = { Text(stringResource(R.string.setting_display_page_auto_collapse_cards_desc)) },
+                        trailingContent = {
+                            Switch(
+                                checked = displaySetting.autoCollapseCompletedCards,
+                                onCheckedChange = {
+                                    updateDisplaySetting(displaySetting.copy(autoCollapseCompletedCards = it))
+                                }
+                            )
+                        },
+                    )
+                    item(
                         headlineContent = { Text(stringResource(R.string.setting_display_page_enable_latex_rendering_title)) },
                         supportingContent = { Text(stringResource(R.string.setting_display_page_enable_latex_rendering_desc)) },
                         trailingContent = {

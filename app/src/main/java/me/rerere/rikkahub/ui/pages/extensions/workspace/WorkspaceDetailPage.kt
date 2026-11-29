@@ -73,7 +73,9 @@ import me.rerere.hugeicons.stroke.ArrowRight01
 import me.rerere.hugeicons.stroke.ArrowTurnBackward
 import me.rerere.hugeicons.stroke.Bash
 import me.rerere.hugeicons.stroke.ComputerTerminal01
+import me.rerere.hugeicons.stroke.Copy01
 import me.rerere.hugeicons.stroke.Delete01
+import me.rerere.hugeicons.stroke.MessageAdd01
 import me.rerere.hugeicons.stroke.File02
 import me.rerere.hugeicons.stroke.FileImport
 import me.rerere.hugeicons.stroke.Folder01
@@ -91,7 +93,9 @@ import me.rerere.rikkahub.ui.components.ui.CardGroup
 import me.rerere.rikkahub.ui.components.ui.ImagePreviewDialog
 import me.rerere.rikkahub.ui.components.ui.RikkaConfirmDialog
 import me.rerere.rikkahub.ui.context.LocalNavController
+import me.rerere.rikkahub.ui.hooks.PendingChatMentionBus
 import me.rerere.rikkahub.ui.theme.CustomColors
+import me.rerere.rikkahub.utils.writeClipboardText
 import me.rerere.rikkahub.utils.fileSizeToString
 import me.rerere.rikkahub.utils.plus
 import me.rerere.workspace.RootfsInstallProgress
@@ -892,10 +896,43 @@ private fun WorkspaceFileCard(
                 IconButton(onClick = { menuExpanded = true }) {
                     Icon(HugeIcons.MoreVertical, contentDescription = stringResource(R.string.accessibility_more_options))
                 }
+                val context = LocalContext.current
+                val navController = LocalNavController.current
+                val copiedPathMsg = stringResource(R.string.workspace_path_copied)
+                val fullWorkspacePath = "/workspace/${entry.path.trimStart('/')}"
+                val mentionToken = if (entry.isDirectory) "@$fullWorkspacePath/ " else "@$fullWorkspacePath "
                 DropdownMenu(
                     expanded = menuExpanded,
                     onDismissRequest = { menuExpanded = false },
                 ) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.workspace_mention_in_chat)) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = HugeIcons.MessageAdd01,
+                                contentDescription = null,
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            PendingChatMentionBus.emitMention(mentionToken)
+                            navController.popBackStack()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.workspace_copy_path)) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = HugeIcons.Copy01,
+                                contentDescription = null,
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            context.writeClipboardText(fullWorkspacePath)
+                            Toast.makeText(context, copiedPathMsg, Toast.LENGTH_SHORT).show()
+                        },
+                    )
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.common_export)) },
                         leadingIcon = {

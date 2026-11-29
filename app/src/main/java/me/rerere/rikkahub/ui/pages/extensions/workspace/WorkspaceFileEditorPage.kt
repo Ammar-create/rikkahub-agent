@@ -1,12 +1,16 @@
 package me.rerere.rikkahub.ui.pages.extensions.workspace
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
@@ -25,13 +29,16 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dokar.sonner.ToastType
 import kotlinx.coroutines.launch
+import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.ui.components.nav.BackButton
+import me.rerere.rikkahub.ui.components.richtext.MarkdownBlock
 import me.rerere.rikkahub.ui.components.webview.WebView
 import me.rerere.rikkahub.ui.components.webview.rememberWebViewState
 import me.rerere.rikkahub.ui.context.LocalToaster
@@ -39,11 +46,15 @@ import me.rerere.rikkahub.ui.theme.CustomColors
 import me.rerere.rikkahub.ui.theme.JetbrainsMono
 import me.rerere.workspace.WorkspaceStorageArea
 import org.koin.compose.koinInject
+import java.io.File
 
 /**
- * 工作区文本文件编辑/预览页.
+ * Workspace file editor & live preview page.
  *
- * FILES 区文件可编辑并保存; LINUX (rootfs) 区文件仅只读预览 (readOnly), 避免误改系统文件.
+ * - FILES area supports editing and saving; LINUX (rootfs) area is read-only.
+ * - HTML/SVG previews resolve relative CSS, JS, images, and fonts directly from the
+ *   sandboxed workspace directory via [WorkspacePreviewInterceptor].
+ * - Markdown files (.md / .markdown) render in a full Markdown reader with a Source toggle.
  */
 @Composable
 fun WorkspaceFileEditorPage(
@@ -57,24 +68,32 @@ fun WorkspaceFileEditorPage(
     val editable = area == WorkspaceStorageArea.FILES
     val fileName = path.substringAfterLast('/').ifBlank { path }
     val extension = fileName.substringAfterLast('.', "").lowercase()
-    val supportsPreview = extension in setOf("html", "htm", "svg")
+    val isWebPreview = extension in setOf("html", "htm", "svg")
+    val isMarkdownPreview = extension in setOf("md", "markdown")
+    val supportsPreview = isWebPreview || isMarkdownPreview
     var showPreview by rememberSaveable(id, area, path) { mutableStateOf(supportsPreview) }
 
     val textState = rememberTextFieldState()
     var loading by remember { mutableStateOf(true) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
+    var workspaceRootDir by remember(id, area) { mutableStateOf<File?>(null) }
+
+    val readFailedLabel = stringResource(R.string.workspace_editor_read_failed)
+    val savedLabel = stringResource(R.string.workspace_editor_saved)
+    val saveFailedLabel = stringResource(R.string.workspace_editor_save_failed)
 
     LaunchedEffect(id, area, path) {
         loading = true
         loadError = null
+        workspaceRootDir = runCatching { repository.resolveFile(id, area, "") }.getOrNull()
         runCatching {
             repository.readTextForPreview(id, area, path)
         }.onSuccess { content ->
             textState.setTextAndPlaceCursorAtEnd(content)
             loading = false
         }.onFailure {
-            loadError = it.message ?: "读取文件失败"
+            loadError = it.message ?: readFailedLabel
             loading = false
         }
     }
@@ -93,7 +112,10 @@ fun WorkspaceFileEditorPage(
                 actions = {
                     if (supportsPreview && !loading && loadError == null) {
                         TextButton(onClick = { showPreview = !showPreview }) {
-                            Text(if (showPreview) "源码" else "预览")
+                            Text(
+                                if (showPreview) stringResource(R.string.workspace_editor_source)
+                                else stringResource(R.string.workspace_editor_preview)
+                            )
                         }
                     }
                     if (editable && !loading && loadError == null) {
@@ -110,16 +132,16 @@ fun WorkspaceFileEditorPage(
                                             overwrite = true,
                                         )
                                     }.onSuccess {
-                                        toaster.show("已保存", type = ToastType.Success)
+                                        toaster.show(savedLabel, type = ToastType.Success)
                                     }.onFailure {
-                                        toaster.show(it.message ?: "保存失败", type = ToastType.Error)
+                                        toaster.show(it.message ?: saveFailedLabel, type = ToastType.Error)
                                     }
                                     saving = false
                                 }
                             },
                             enabled = !saving,
                         ) {
-                            Text("Save")
+                            Text(stringResource(R.string.common_save))
                         }
                     }
                 },
@@ -150,10 +172,27 @@ fun WorkspaceFileEditorPage(
                 )
             }
 
-            showPreview -> WorkspaceWebPreview(
+            showPreview && isMarkdownPreview -> Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+            ) {
+                MarkdownBlock(
+                    content = textState.text.toString(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            showPreview && isWebPreview -> WorkspaceWebPreview(
                 content = textState.text.toString(),
+                relativePath = path,
+                workspaceRootDir = workspaceRootDir,
                 isSvg = extension == "svg",
-                modifier = Modifier.fillMaxSize().padding(innerPadding),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
             )
 
             else -> TextField(
@@ -175,14 +214,19 @@ fun WorkspaceFileEditorPage(
 }
 
 @Composable
-private fun WorkspaceWebPreview(
+internal fun WorkspaceWebPreview(
     content: String,
+    relativePath: String,
+    workspaceRootDir: File?,
     isSvg: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    val baseUrl = remember(relativePath) {
+        WorkspacePreviewInterceptor.baseUrlForPath(relativePath)
+    }
     val state = rememberWebViewState(
         data = content,
-        baseUrl = "https://workspace-preview.invalid/",
+        baseUrl = baseUrl,
         mimeType = if (isSvg) "image/svg+xml" else "text/html",
         settings = {
             allowFileAccess = false
@@ -191,6 +235,9 @@ private fun WorkspaceWebPreview(
             displayZoomControls = false
             useWideViewPort = true
             loadWithOverviewMode = true
+        },
+        onInterceptRequest = { request ->
+            WorkspacePreviewInterceptor.intercept(workspaceRootDir, request)
         },
     )
     WebView(state = state, modifier = modifier)

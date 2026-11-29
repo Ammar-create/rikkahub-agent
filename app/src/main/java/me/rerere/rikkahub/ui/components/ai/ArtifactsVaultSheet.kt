@@ -15,9 +15,14 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -46,13 +51,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import me.rerere.hugeicons.HugeIcons
+import me.rerere.hugeicons.stroke.ArrowDown01
 import me.rerere.hugeicons.stroke.ArrowLeft01
+import me.rerere.hugeicons.stroke.ArrowUp01
 import me.rerere.hugeicons.stroke.Copy01
 import me.rerere.hugeicons.stroke.Delete01
 import me.rerere.hugeicons.stroke.FileEdit
@@ -83,12 +91,39 @@ fun ArtifactsVaultSheet(
     )
     var selectedFilter by remember(initialFilter) { mutableStateOf(initialFilter) }
     var viewingArtifact by remember(initialArtifact) { mutableStateOf(initialArtifact) }
+    var isFullScreen by remember { mutableStateOf(false) }
+    val sheetHeightFraction by animateFloatAsState(
+        targetValue = if (isFullScreen || viewingArtifact != null) 0.94f else 0.65f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow,
+        ),
+        label = "artifacts_sheet_height",
+    )
     val context = LocalContext.current
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
     ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(sheetHeightFraction)
+                .imePadding()
+                .navigationBarsPadding()
+                .pointerInput(Unit) {
+                    var delta = 0f
+                    detectVerticalDragGestures(
+                        onDragStart = { delta = 0f },
+                        onVerticalDrag = { _, dragAmount -> delta += dragAmount },
+                        onDragEnd = {
+                            if (delta < -36f) isFullScreen = true
+                            else if (delta > 48f && isFullScreen) isFullScreen = false
+                        },
+                    )
+                },
+        ) {
         AnimatedContent(
             targetState = viewingArtifact,
             transitionSpec = {
@@ -159,7 +194,7 @@ fun ArtifactsVaultSheet(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 500.dp)
+                            .weight(1f)
                             .verticalScroll(rememberScrollState()),
                     ) {
                         MarkdownBlock(
@@ -336,14 +371,23 @@ fun ArtifactsVaultSheet(
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        IconButton(onClick = { isFullScreen = !isFullScreen }) {
+                            Icon(
+                                imageVector = if (isFullScreen) HugeIcons.ArrowDown01 else HugeIcons.ArrowUp01,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                         TextButton(onClick = onDismiss) {
                             Text(stringResource(R.string.actions_close))
                         }
                     }
                 }
             }
+        }
         }
     }
 }

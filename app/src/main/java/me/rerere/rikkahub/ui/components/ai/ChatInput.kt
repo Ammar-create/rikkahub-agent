@@ -17,6 +17,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -264,6 +265,29 @@ fun ChatInput(
                             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
                         )
                     }
+                    var showModePickerCard by remember { mutableStateOf(false) }
+
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = showModePickerCard,
+                        enter = androidx.compose.animation.expandVertically(
+                            animationSpec = androidx.compose.animation.core.spring(
+                                dampingRatio = androidx.compose.animation.core.Spring.DampingRatioLowBouncy,
+                                stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
+                            )
+                        ) + androidx.compose.animation.fadeIn(),
+                        exit = androidx.compose.animation.shrinkVertically(
+                            animationSpec = androidx.compose.animation.core.spring(
+                                stiffness = androidx.compose.animation.core.Spring.StiffnessMedium,
+                            )
+                        ) + androidx.compose.animation.fadeOut(),
+                    ) {
+                        FloatingModePickerCard(
+                            currentMode = agentMode,
+                            onSelectMode = onSelectAgentMode,
+                            onDismiss = { showModePickerCard = false },
+                        )
+                    }
+
                     if (state.messageContent.isNotEmpty()) {
                         MediaFileInputRow(state = state)
                     }
@@ -292,7 +316,7 @@ fun ChatInput(
                                 .weight(1f)
                                 .horizontalScroll(rememberScrollState()),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
                             // Model Picker
                             ModelSelectorButton(
@@ -301,11 +325,11 @@ fun ChatInput(
                                 modifier = Modifier,
                             )
 
-                            // Antigravity-style persistent Mode pill (Auto / Plan / Build)
-                            ComposerModePill(
+                            // Native icon Mode Switcher (Auto / Plan / Build) opening floating card
+                            ComposerModeIconButton(
                                 mode = agentMode,
-                                onSelectMode = onSelectAgentMode,
-                                modifier = Modifier.align(Alignment.CenterVertically),
+                                expanded = showModePickerCard,
+                                onClick = { showModePickerCard = !showModePickerCard },
                             )
 
                             // Search
@@ -475,6 +499,7 @@ private fun ActionIconButton(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TextInputRow(
     state: ChatInputState,
@@ -552,20 +577,15 @@ private fun TextInputRow(
                         .filter { it.replacementRange == list.replacementRange }
                         .flatMap { it.items }
                         .distinctBy { it.label to it.insertText }
-                        .sortedWith(
-                            compareByDescending<ChatCompletionItem> { it.sortScore }
-                                .thenBy { it.label.length }
-                                .thenBy { it.label.lowercase() }
-                        )
-                        .take(8)
+                        .take(50)
                     list.copy(items = mergedItems)
                 }
             }
         }
 
         val rawText = state.textContent.text.toString()
-        val slashState = remember(rawText, state.selectedBadge, actions) {
-            if (state.selectedBadge != null || !rawText.startsWith("/")) {
+        val slashState = remember(rawText, actions) {
+            if (!rawText.startsWith("/")) {
                 null
             } else {
                 val afterSlash = rawText.substring(1)
@@ -631,12 +651,14 @@ private fun TextInputRow(
                             }
                             else -> {
                                 action.targetMode?.let { AgentMode.fromId(it) }?.let(onSelectAgentMode)
-                                state.selectedBadge = SelectedComposerBadge(
-                                    trigger = action.trigger,
-                                    label = action.trigger,
-                                    iconKey = action.iconKey,
-                                    isSkill = false,
-                                    actionId = action.id,
+                                state.addBadge(
+                                    SelectedComposerBadge(
+                                        trigger = action.trigger,
+                                        label = action.trigger,
+                                        iconKey = action.iconKey,
+                                        isSkill = false,
+                                        actionId = action.id,
+                                    )
                                 )
                                 state.setMessageText("")
                             }
@@ -647,24 +669,28 @@ private fun TextInputRow(
                         state.setMessageText("")
                     },
                     onSelectSkill = { skill ->
-                        state.selectedBadge = SelectedComposerBadge(
-                            trigger = skill.name,
-                            label = skill.name,
-                            iconKey = "skill",
-                            isSkill = true,
-                            actionId = null,
+                        state.addBadge(
+                            SelectedComposerBadge(
+                                trigger = skill.name,
+                                label = skill.name,
+                                iconKey = "skill",
+                                isSkill = true,
+                                actionId = null,
+                            )
                         )
                         state.setMessageText("")
                     },
                     onSelectSubCommand = { parentTrigger, sub ->
                         if (sub.expectsArgs) {
                             if (parentTrigger == "plan") onSelectAgentMode(AgentMode.PLAN)
-                            state.selectedBadge = SelectedComposerBadge(
-                                trigger = parentTrigger,
-                                label = "$parentTrigger · ${sub.label}",
-                                iconKey = sub.iconKey,
-                                isSkill = false,
-                                actionId = actions.firstOrNull { it.matchesExactTrigger(parentTrigger) }?.id,
+                            state.addBadge(
+                                SelectedComposerBadge(
+                                    trigger = parentTrigger,
+                                    label = "$parentTrigger · ${sub.label}",
+                                    iconKey = sub.iconKey,
+                                    isSkill = false,
+                                    actionId = actions.firstOrNull { it.matchesExactTrigger(parentTrigger) }?.id,
+                                )
                             )
                             state.setMessageText("")
                         } else {
@@ -679,7 +705,20 @@ private fun TextInputRow(
             }
         }
 
-        if (slashState == null) {
+        androidx.compose.animation.AnimatedVisibility(
+            visible = slashState == null && completionList?.items?.isNotEmpty() == true,
+            enter = androidx.compose.animation.expandVertically(
+                animationSpec = androidx.compose.animation.core.spring(
+                    dampingRatio = androidx.compose.animation.core.Spring.DampingRatioLowBouncy,
+                    stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
+                )
+            ) + androidx.compose.animation.fadeIn(),
+            exit = androidx.compose.animation.shrinkVertically(
+                animationSpec = androidx.compose.animation.core.spring(
+                    stiffness = androidx.compose.animation.core.Spring.StiffnessMedium,
+                )
+            ) + androidx.compose.animation.fadeOut(),
+        ) {
             completionList?.takeIf { it.items.isNotEmpty() }?.let { list ->
                 CompletionPopup(
                     completionList = list,
@@ -692,7 +731,7 @@ private fun TextInputRow(
         }
 
         androidx.compose.animation.AnimatedVisibility(
-            visible = state.selectedBadge != null,
+            visible = state.selectedBadges.isNotEmpty(),
             enter = androidx.compose.animation.expandVertically(
                 animationSpec = androidx.compose.animation.core.spring(
                     dampingRatio = androidx.compose.animation.core.Spring.DampingRatioLowBouncy,
@@ -701,11 +740,19 @@ private fun TextInputRow(
             ) + androidx.compose.animation.fadeIn(),
             exit = androidx.compose.animation.shrinkVertically() + androidx.compose.animation.fadeOut(),
         ) {
-            state.selectedBadge?.let { badge ->
-                InlineActionBadge(
-                    badge = badge,
-                    onRemove = { state.selectedBadge = null },
-                )
+            androidx.compose.foundation.layout.FlowRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                state.selectedBadges.forEach { badge ->
+                    InlineActionBadge(
+                        badge = badge,
+                        onRemove = { state.removeBadge(badge) },
+                    )
+                }
             }
         }
 

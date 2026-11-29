@@ -80,7 +80,8 @@ fun WorkspaceTerminalPage(id: String) {
     val terminalState by terminalStateFlow.collectAsStateWithLifecycle(
         initialValue = WorkspaceTerminalTabsState(),
     )
-    val wakeLockHeld by sessionManager.isWakeLockHeld.collectAsStateWithLifecycle()
+    val lockedTabIds by sessionManager.lockedTabIds.collectAsStateWithLifecycle()
+    val selectedTabLocked = terminalState.selectedTabId != null && terminalState.selectedTabId in lockedTabIds
     var pendingCloseTabId by remember(root) { mutableStateOf<Long?>(null) }
 
     val shellCompatibilityMode = state.workspace?.shellCompatibilityMode ?: false
@@ -93,9 +94,13 @@ fun WorkspaceTerminalPage(id: String) {
             WorkspaceTerminalContent(
                 root = root,
                 state = terminalState,
-                wakeLockHeld = wakeLockHeld,
+                wakeLockHeld = selectedTabLocked,
                 contentPadding = innerPadding,
-                onToggleWakeLock = { sessionManager.toggleWakeLock() },
+                onToggleWakeLock = {
+                    terminalState.selectedTabId?.let { tabId ->
+                        sessionManager.toggleWakeLockForTab(tabId)
+                    }
+                },
                 onCreateTab = { root?.let { sessionManager.createTab(it, shellCompatibilityMode) } },
                 onSelectTab = { tabId ->
                     root?.let { sessionManager.selectTab(it, tabId) }

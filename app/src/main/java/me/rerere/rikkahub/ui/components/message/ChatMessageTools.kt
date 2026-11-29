@@ -50,6 +50,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -91,6 +92,7 @@ import me.rerere.rikkahub.ui.components.message.tools.ToolUIRegistry
 import me.rerere.rikkahub.ui.components.richtext.ZoomableAsyncImage
 import me.rerere.rikkahub.ui.components.ui.ChainOfThoughtScope
 import me.rerere.rikkahub.ui.components.ui.DotLoading
+import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.ui.modifier.shimmer
 import me.rerere.rikkahub.utils.JsonInstant
@@ -586,7 +588,13 @@ private fun ChainOfThoughtScope.AskUserToolStep(
     var wrapUpSoon by remember { mutableStateOf(false) }
 
     val firstQuestion = questions.firstOrNull()?.question ?: "..."
-    var expanded by remember { mutableStateOf(true) }
+    val autoCollapse = LocalSettings.current.displaySetting.autoCollapseCompletedCards
+    var expanded by remember { mutableStateOf(isPending || !autoCollapse) }
+    LaunchedEffect(isPending, isAnswered, autoCollapse) {
+        if (!isPending && isAnswered && autoCollapse) {
+            expanded = false
+        }
+    }
 
     fun isQuestionAnswered(q: AskUserQuestion): Boolean = when (q.selectionType) {
         "multi" -> !multiAnswers[q.id].isNullOrEmpty() || !answers[q.id].isNullOrBlank()

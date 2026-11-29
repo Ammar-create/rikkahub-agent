@@ -41,9 +41,16 @@ class WorkspaceCompletionProvider(
                 )
             }
             .sortedWith(
-                compareByDescending<ChatCompletionItem> { it.sortScore }
-                    .thenBy { it.label.length }
-                    .thenBy { it.label.lowercase() }
+                if (query.isBlank()) {
+                    // Empty `@` query: folders first, then clean alphabetical order by path
+                    compareByDescending<ChatCompletionItem> { it.insertText.endsWith("/") }
+                        .thenBy { it.label.lowercase() }
+                } else {
+                    // Filtered query: relevance score first, then folders, then alphabetical
+                    compareByDescending<ChatCompletionItem> { it.sortScore }
+                        .thenByDescending { it.insertText.endsWith("/") }
+                        .thenBy { it.label.lowercase() }
+                }
             )
             .take(MAX_COMPLETION_ITEMS)
             .toList()
@@ -92,6 +99,7 @@ class WorkspaceCompletionProvider(
             }
             entries.forEach { entry ->
                 if (result.size >= MAX_INDEXED_ENTRIES) return@forEach
+                if (entry.isDirectory && entry.name in SKIPPED_HEAVY_DIRS) return@forEach
                 if (ignoreMatcher.isIgnored(entry.path, entry.isDirectory)) return@forEach
                 if (seenEntries.add(entry.path)) {
                     result += entry
@@ -267,9 +275,10 @@ class WorkspaceCompletionProvider(
         isWhitespace() || this in "([{<\"'"
 
     companion object {
-        private const val MAX_COMPLETION_ITEMS = 8
-        private const val MAX_INDEXED_ENTRIES = 500
-        private const val MAX_INDEXED_DIRS = 80
+        private const val MAX_COMPLETION_ITEMS = 50
+        private const val MAX_INDEXED_ENTRIES = 1500
+        private const val MAX_INDEXED_DIRS = 250
+        private val SKIPPED_HEAVY_DIRS = setOf("node_modules", ".git", ".cache", ".gradle", "__pycache__", "build", "dist")
         private const val CACHE_TTL_MILLIS = 5_000L
         private const val DIRECTORY_SCORE_BONUS = 25
         private const val CWD_SCORE_BONUS = 1_500

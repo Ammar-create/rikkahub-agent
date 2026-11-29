@@ -11,6 +11,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
@@ -37,30 +38,62 @@ class WorkspaceTerminalSessionManager internal constructor(
     private val nextTabId = AtomicLong(1)
     private val creationJobs = mutableMapOf<String, Job>()
 
+    private val _lockedTabIds = MutableStateFlow<Set<Long>>(emptySet())
+    val lockedTabIds: StateFlow<Set<Long>> = _lockedTabIds.asStateFlow()
+
     val isWakeLockHeld: StateFlow<Boolean>
         get() = TerminalWakeLockService.isHeld
 
     fun totalOpenSessionCount(): Int =
         workspaceStates.value.values.sumOf { it.tabs.size }
 
+    fun isTabLocked(tabId: Long?): Boolean =
+        tabId != null && tabId in _lockedTabIds.value
+
+    fun setWakeLockEnabledForTab(tabId: Long, enabled: Boolean): Boolean {
+        _lockedTabIds.update { current ->
+            if (enabled) current + tabId else current - tabId
+        }
+        syncWakeLockWithSessions()
+        return isTabLocked(tabId)
+    }
+
+    fun toggleWakeLockForTab(tabId: Long): Boolean =
+        setWakeLockEnabledForTab(tabId, !isTabLocked(tabId))
+
     fun setWakeLockEnabled(enabled: Boolean): Boolean {
-        return if (enabled) {
-            TerminalWakeLockService.start(appContext, totalOpenSessionCount().coerceAtLeast(1))
-        } else {
+        if (!enabled) {
+            _lockedTabIds.value = emptySet()
             TerminalWakeLockService.stop(appContext)
-            false
+            return false
+        }
+        val allOpenIds = workspaceStates.value.values.flatMap { it.tabs }.map { it.id }.toSet()
+        _lockedTabIds.value = allOpenIds
+        return if (allOpenIds.isNotEmpty()) {
+            TerminalWakeLockService.start(appContext, allOpenIds.size)
+        } else {
+            TerminalWakeLockService.start(appContext, 1)
         }
     }
 
     fun toggleWakeLock(): Boolean = setWakeLockEnabled(!isWakeLockHeld.value)
 
     private fun syncWakeLockWithSessions() {
-        if (!TerminalWakeLockService.isHeld.value) return
-        val count = totalOpenSessionCount()
-        if (count <= 0) {
-            TerminalWakeLockService.stop(appContext)
+        val openIds = workspaceStates.value.values.flatMap { it.tabs }.map { it.id }.toSet()
+        val prunedLocked = _lockedTabIds.value.intersect(openIds)
+        if (prunedLocked != _lockedTabIds.value) {
+            _lockedTabIds.value = prunedLocked
+        }
+        if (prunedLocked.isEmpty()) {
+            if (TerminalWakeLockService.isHeld.value) {
+                TerminalWakeLockService.stop(appContext)
+            }
         } else {
-            TerminalWakeLockService.updateSessionCount(appContext, count)
+            if (!TerminalWakeLockService.isHeld.value) {
+                TerminalWakeLockService.start(appContext, prunedLocked.size)
+            } else {
+                TerminalWakeLockService.updateSessionCount(appContext, prunedLocked.size)
+            }
         }
     }
 
