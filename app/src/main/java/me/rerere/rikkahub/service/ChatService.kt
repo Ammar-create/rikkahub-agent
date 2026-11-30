@@ -92,6 +92,8 @@ import me.rerere.rikkahub.data.actions.AgentMode
 import me.rerere.rikkahub.data.actions.ArtifactRepository
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import me.rerere.rikkahub.data.actions.GOAL_COMPLETE_TOOL_NAME
 import me.rerere.rikkahub.data.actions.GOAL_UPDATE_TOOL_NAME
@@ -104,6 +106,7 @@ import me.rerere.rikkahub.data.actions.BtwHistoryState
 import me.rerere.rikkahub.swarm.SwarmCoordinator
 import me.rerere.rikkahub.swarm.SwarmSessionState
 import me.rerere.rikkahub.data.actions.BtwOverlayState
+import me.rerere.rikkahub.data.ai.tools.HeadlessConversations
 import me.rerere.rikkahub.data.ai.tools.PLAN_MODE_BLOCKED_TOOL_NAMES
 import me.rerere.rikkahub.data.ai.tools.SUBMIT_PLAN_TOOL_NAME
 import me.rerere.rikkahub.data.ai.tools.buildPlanModeSystemAddendum
@@ -1154,6 +1157,14 @@ class ChatService(
 
     fun stopSwarm(conversationId: Uuid) {
         swarmCoordinatorOrNull()?.stopSwarm(conversationId)
+    }
+
+    fun dismissSwarmBanner(conversationId: Uuid) {
+        swarmCoordinatorOrNull()?.dismissBanner(conversationId)
+    }
+
+    fun clearSwarm(conversationId: Uuid) {
+        swarmCoordinatorOrNull()?.clearSwarm(conversationId)
     }
 
     fun resumeMessageQueue(conversationId: Uuid) {
@@ -2354,6 +2365,7 @@ class ChatService(
                 if (
                     completionCause == null &&
                     !isForeground.value &&
+                    !HeadlessConversations.isHeadless(conversationId) &&
                     settings.displaySetting.enableNotificationOnMessageGeneration
                 ) {
                     val pendingTool = updatedConversation.currentMessages
@@ -3438,6 +3450,68 @@ class ChatService(
         senderName: String,
         pendingTool: UIMessagePart.Tool,
     ) {
+        val openIntent = getPendingIntent(context, conversationId)
+        if (pendingTool.toolName == me.rerere.rikkahub.data.ai.tools.SUBMIT_PLAN_TOOL_NAME) {
+            val planTitle = runCatching {
+                kotlinx.serialization.json.Json.parseToJsonElement(pendingTool.input)
+                    .jsonObject["title"]?.jsonPrimitive?.contentOrNull
+                    ?.takeIf { it.isNotBlank() }
+            }.getOrNull() ?: "Implementation Plan"
+            val notifId = 1
+            val approvePendingIntent = PendingIntent.getBroadcast(
+                context,
+                (pendingTool.toolCallId.hashCode() * 31) + 1,
+                Intent(context, PlanApprovalNotificationReceiver::class.java).apply {
+                    action = PlanApprovalNotificationReceiver.ACTION_PLAN_APPROVE
+                    putExtra(PlanApprovalNotificationReceiver.EXTRA_CONVERSATION_ID, conversationId.toString())
+                    putExtra(PlanApprovalNotificationReceiver.EXTRA_TOOL_CALL_ID, pendingTool.toolCallId)
+                    putExtra(PlanApprovalNotificationReceiver.EXTRA_NOTIFICATION_ID, notifId)
+                },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val declinePendingIntent = PendingIntent.getBroadcast(
+                context,
+                (pendingTool.toolCallId.hashCode() * 31) + 2,
+                Intent(context, PlanApprovalNotificationReceiver::class.java).apply {
+                    action = PlanApprovalNotificationReceiver.ACTION_PLAN_DECLINE
+                    putExtra(PlanApprovalNotificationReceiver.EXTRA_CONVERSATION_ID, conversationId.toString())
+                    putExtra(PlanApprovalNotificationReceiver.EXTRA_TOOL_CALL_ID, pendingTool.toolCallId)
+                    putExtra(PlanApprovalNotificationReceiver.EXTRA_NOTIFICATION_ID, notifId)
+                },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val notification = NotificationCompat.Builder(context, CHAT_COMPLETED_NOTIFICATION_CHANNEL_ID)
+                .setSmallIcon(R.mipmap.ic_launcher_foreground)
+                .setContentTitle(context.getString(R.string.notification_plan_ready_title))
+                .setContentText(planTitle)
+                .setAutoCancel(true)
+                .setDefaults(NotificationCompat.DEFAULT_ALL)
+                .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                .setContentIntent(openIntent)
+                .addAction(0, context.getString(R.string.notification_plan_approve), approvePendingIntent)
+                .addAction(0, context.getString(R.string.notification_plan_decline), declinePendingIntent)
+                .addAction(0, context.getString(R.string.notification_plan_open), openIntent)
+                .build()
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager
+            nm?.notify(notifId, notification)
+            return
+        }
+
+        if (pendingTool.toolName == "ask_user") {
+            context.sendNotification(
+                channelId = CHAT_COMPLETED_NOTIFICATION_CHANNEL_ID,
+                notificationId = 1,
+            ) {
+                title = senderName
+                content = context.getString(R.string.notification_ask_user_content)
+                autoCancel = true
+                useDefaults = true
+                category = NotificationCompat.CATEGORY_MESSAGE
+                contentIntent = openIntent
+            }
+            return
+        }
+
         val toolName = pendingTool.toolName
             .removePrefix("mcp__")
             .substringAfter("__", missingDelimiterValue = pendingTool.toolName.removePrefix("mcp__"))
@@ -3450,7 +3524,7 @@ class ChatService(
             autoCancel = true
             useDefaults = true
             category = NotificationCompat.CATEGORY_MESSAGE
-            contentIntent = getPendingIntent(context, conversationId)
+            contentIntent = openIntent
         }
     }
 

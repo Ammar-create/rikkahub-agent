@@ -6,11 +6,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
@@ -34,6 +34,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dokar.sonner.ToastType
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
@@ -172,17 +173,25 @@ fun WorkspaceFileEditorPage(
                 )
             }
 
-            showPreview && isMarkdownPreview -> Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-            ) {
-                MarkdownBlock(
-                    content = textState.text.toString(),
-                    modifier = Modifier.fillMaxWidth(),
-                )
+            showPreview && isMarkdownPreview -> {
+                val mdChunks = remember(textState.text.toString()) {
+                    splitMarkdownIntoLazyChunks(textState.text.toString())
+                }
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                ) {
+                    itemsIndexed(mdChunks, key = { idx, _ -> idx }) { _, chunk ->
+                        MarkdownBlock(
+                            content = chunk,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 8.dp),
+                        )
+                    }
+                }
             }
 
             showPreview && isWebPreview -> WorkspaceWebPreview(
@@ -213,6 +222,32 @@ fun WorkspaceFileEditorPage(
     }
 }
 
+/**
+ * Splits a Markdown document into fence-safe chunks so long docs render inside a LazyColumn
+ * without measuring the entire document on a single UI frame.
+ */
+internal fun splitMarkdownIntoLazyChunks(markdown: String, maxChunkChars: Int = 1800): List<String> {
+    if (markdown.length <= maxChunkChars) return listOf(markdown)
+    val chunks = mutableListOf<String>()
+    val current = StringBuilder()
+    var inFence = false
+    markdown.lineSequence().forEach { line ->
+        val trimmed = line.trimStart()
+        if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
+            inFence = !inFence
+        }
+        current.appendLine(line)
+        if (!inFence && current.length >= maxChunkChars && trimmed.isEmpty()) {
+            chunks.add(current.toString().trimEnd())
+            current.clear()
+        }
+    }
+    if (current.isNotEmpty()) {
+        chunks.add(current.toString().trimEnd())
+    }
+    return chunks.ifEmpty { listOf(markdown) }
+}
+
 @Composable
 internal fun WorkspaceWebPreview(
     content: String,
@@ -221,6 +256,17 @@ internal fun WorkspaceWebPreview(
     isSvg: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    var readyToInflate by remember(relativePath) { mutableStateOf(false) }
+    LaunchedEffect(relativePath) {
+        delay(180)
+        readyToInflate = true
+    }
+    if (!readyToInflate) {
+        Box(modifier = modifier, contentAlignment = Alignment.Center) {
+            CircularProgressIndicator()
+        }
+        return
+    }
     val baseUrl = remember(relativePath) {
         WorkspacePreviewInterceptor.baseUrlForPath(relativePath)
     }

@@ -321,6 +321,15 @@
     <!-- Handles hardware media-button broadcasts (headset, Bluetooth) and routes them
          to the active MediaSession via the AndroidX media-compat helper. -->
     <receiver
+      android:name=".service.PlanApprovalNotificationReceiver"
+      android:exported="false">
+      <intent-filter>
+        <action android:name="me.rerere.rikkahub.ACTION_PLAN_APPROVE" />
+        <action android:name="me.rerere.rikkahub.ACTION_PLAN_DECLINE" />
+      </intent-filter>
+    </receiver>
+
+    <receiver
       android:name="androidx.media.session.MediaButtonReceiver"
       android:exported="true">
       <intent-filter>

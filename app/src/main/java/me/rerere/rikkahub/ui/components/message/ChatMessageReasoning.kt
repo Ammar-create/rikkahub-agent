@@ -167,16 +167,26 @@ private fun ReasoningContent(
                 }
             }
     ) {
+        val lightweightStreaming = loading && LocalSettings.current.displaySetting.lightweightStreamingReasoning
         val reasoningContent = @Composable {
-            MarkdownBlock(
-                content = reasoning.reasoning.replaceRegexes(
-                    assistant = assistant,
-                    scope = AssistantAffectScope.ASSISTANT,
-                    visual = true,
-                ),
-                style = reasoningTextStyle,
-                modifier = Modifier.fillMaxSize(),
-            )
+            if (lightweightStreaming) {
+                Text(
+                    text = reasoning.reasoning,
+                    style = reasoningTextStyle,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            } else {
+                MarkdownBlock(
+                    content = reasoning.reasoning.replaceRegexes(
+                        assistant = assistant,
+                        scope = AssistantAffectScope.ASSISTANT,
+                        visual = true,
+                    ),
+                    style = reasoningTextStyle,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
         }
         // 流式生成期间不启用 SelectionContainer，避免 selectable 列表并发修改导致的
         // ConcurrentModificationException（详见 ChatMessage.kt 文本块同样处理）。

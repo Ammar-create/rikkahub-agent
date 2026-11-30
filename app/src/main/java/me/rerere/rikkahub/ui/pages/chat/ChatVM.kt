@@ -141,6 +141,14 @@ class ChatVM(
         chatService.stopSwarm(_conversationId)
     }
 
+    fun dismissSwarmBanner() {
+        chatService.dismissSwarmBanner(_conversationId)
+    }
+
+    fun clearSwarm() {
+        chatService.clearSwarm(_conversationId)
+    }
+
     val conversationJobs = chatService
         .getConversationJobs()
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())

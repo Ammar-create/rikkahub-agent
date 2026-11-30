@@ -64,6 +64,7 @@ data class SwarmSessionState(
     val finishedAtMs: Long? = null,
     val members: List<SwarmMember> = emptyList(),
     val posts: List<SwarmPost> = emptyList(),
+    val bannerDismissed: Boolean = false,
 )
 
 data class SwarmModelConfig(

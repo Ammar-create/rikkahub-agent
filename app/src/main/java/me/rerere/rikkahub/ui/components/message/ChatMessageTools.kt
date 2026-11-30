@@ -2,8 +2,13 @@ package me.rerere.rikkahub.ui.components.message
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -87,6 +92,8 @@ import me.rerere.hugeicons.stroke.Refresh03
 import me.rerere.hugeicons.stroke.Tick01
 import me.rerere.hugeicons.stroke.Tools
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.swarm.SwarmRole
+import me.rerere.rikkahub.ui.components.ai.PixelBeeAvatar
 import me.rerere.rikkahub.ui.components.message.tools.ToolUIContext
 import me.rerere.rikkahub.ui.components.message.tools.ToolUIRegistry
 import me.rerere.rikkahub.ui.components.richtext.ZoomableAsyncImage
@@ -207,9 +214,43 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
         onExpandedChange = { expanded = it },
         icon = {
             if (loading) {
-                DotLoading(
-                    size = 10.dp
-                )
+                when {
+                    tool.toolName.startsWith("swarm_") -> {
+                        PixelBeeAvatar(role = SwarmRole.COORDINATOR, size = 18.dp, isActive = true)
+                    }
+                    tool.toolName.startsWith("goal_") -> {
+                        val pulseTransition = rememberInfiniteTransition(label = "goal_pulse")
+                        val pulseAlpha by pulseTransition.animateFloat(
+                            initialValue = 0.35f,
+                            targetValue = 1f,
+                            animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse),
+                            label = "goal_alpha",
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(12.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = pulseAlpha)),
+                        )
+                    }
+                    tool.toolName == "workspace_shell" -> {
+                        val blinkTransition = rememberInfiniteTransition(label = "shell_blink")
+                        val blinkAlpha by blinkTransition.animateFloat(
+                            initialValue = 0.2f,
+                            targetValue = 1f,
+                            animationSpec = infiniteRepeatable(tween(450), RepeatMode.Reverse),
+                            label = "cursor_alpha",
+                        )
+                        Text(
+                            text = ">_",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = blinkAlpha),
+                        )
+                    }
+                    else -> {
+                        DotLoading(size = 10.dp)
+                    }
+                }
             } else {
                 Icon(
                     imageVector = renderer.icon(context),

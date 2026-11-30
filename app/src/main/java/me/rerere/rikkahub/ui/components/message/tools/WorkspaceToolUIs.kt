@@ -42,6 +42,7 @@ import me.rerere.rikkahub.ui.components.richtext.DiffRemovedColor
 import me.rerere.rikkahub.ui.components.richtext.DiffView
 import me.rerere.rikkahub.ui.components.richtext.HighlightCodeBlock
 import me.rerere.rikkahub.ui.components.richtext.parseDiffStats
+import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.ui.modifier.shimmer
 import me.rerere.rikkahub.utils.generateUnifiedDiff
 import me.rerere.rikkahub.utils.jsonPrimitiveOrNull
@@ -56,9 +57,19 @@ object EditFileToolUI : ToolUIRenderer {
 
     override fun icon(context: ToolUIContext): ImageVector = HugeIcons.FileEdit
 
+    private fun pathOf(context: ToolUIContext): String? =
+        context.arguments.getStringContent("path")
+            ?: extractStreamingJsonString(context.tool.input, "path", maxLines = 1)
+
+    private fun streamingNewTextOf(context: ToolUIContext, maxLines: Int?): String? =
+        context.arguments.getStringContent("new_text")
+            ?: context.arguments.getStringContent("new_string")
+            ?: extractStreamingJsonString(context.tool.input, "new_text", maxLines = maxLines)
+            ?: extractStreamingJsonString(context.tool.input, "new_string", maxLines = maxLines)
+
     @Composable
     override fun title(context: ToolUIContext): String {
-        val path = context.arguments.getStringContent("path")
+        val path = pathOf(context)
         return if (path != null) stringResource(R.string.tool_ui_edit_file, path) else stringResource(R.string.tool_ui_edit_file_default)
     }
 
@@ -76,11 +87,26 @@ object EditFileToolUI : ToolUIRenderer {
         return generateUnifiedDiff(oldText, newText, path)
     }
 
-    override fun hasSummary(context: ToolUIContext): Boolean = diffOf(context) != null
+    override fun hasSummary(context: ToolUIContext): Boolean =
+        diffOf(context) != null || !streamingNewTextOf(context, maxLines = 1).isNullOrEmpty()
 
     @Composable
     override fun Summary(context: ToolUIContext) {
-        val diff = remember(context) { diffOf(context) } ?: return
+        val diff = remember(context) { diffOf(context) }
+        if (diff == null) {
+            val showFull = LocalSettings.current.displaySetting.showFullStreamingToolCode
+            val limit = if (showFull) null else SUMMARY_MAX_LINES
+            val streamingText = remember(context.tool.input, limit) {
+                streamingNewTextOf(context, maxLines = limit)
+            } ?: return
+            FileContentSummary(
+                text = streamingText,
+                path = pathOf(context),
+                loading = context.loading,
+                fullStreaming = showFull && context.loading,
+            )
+            return
+        }
         val stats = remember(diff) { parseDiffStats(diff) }
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -109,7 +135,12 @@ object EditFileToolUI : ToolUIRenderer {
     override fun Preview(context: ToolUIContext, onDismissRequest: () -> Unit) {
         val diff = remember(context) { diffOf(context) }
         if (diff == null) {
-            DefaultToolPreview(context = context)
+            val liveText = remember(context.tool.input) { streamingNewTextOf(context, maxLines = null) }
+            if (!liveText.isNullOrEmpty()) {
+                FileContentPreview(path = pathOf(context), code = liveText)
+            } else {
+                DefaultToolPreview(context = context)
+            }
             return
         }
         val stats = remember(diff) { parseDiffStats(diff) }
@@ -200,43 +231,63 @@ object WriteFileToolUI : ToolUIRenderer {
 
     override fun icon(context: ToolUIContext): ImageVector = HugeIcons.FileAdd
 
+    private fun pathOf(context: ToolUIContext): String? =
+        context.arguments.getStringContent("path")
+            ?: extractStreamingJsonString(context.tool.input, "path", maxLines = 1)
+
+    private fun textOf(context: ToolUIContext, maxLines: Int? = null): String? =
+        context.arguments.getStringContent("text")
+            ?: context.arguments.getStringContent("content")
+            ?: extractStreamingJsonString(context.tool.input, "text", maxLines = maxLines)
+            ?: extractStreamingJsonString(context.tool.input, "content", maxLines = maxLines)
+
     @Composable
     override fun title(context: ToolUIContext): String {
-        val path = context.arguments.getStringContent("path")
+        val path = pathOf(context)
         return if (path != null) stringResource(R.string.tool_ui_write_file, path) else stringResource(R.string.tool_ui_write_file_default)
     }
 
-    private fun textOf(context: ToolUIContext): String? =
-        context.arguments.getStringContent("text")
-
-    override fun hasSummary(context: ToolUIContext): Boolean = textOf(context) != null
+    override fun hasSummary(context: ToolUIContext): Boolean =
+        !textOf(context, maxLines = 1).isNullOrEmpty()
 
     @Composable
     override fun Summary(context: ToolUIContext) {
-        val text = remember(context) { textOf(context) } ?: return
+        val showFull = LocalSettings.current.displaySetting.showFullStreamingToolCode
+        val isStreaming = context.loading && !context.tool.isExecuted
+        val limit = if (isStreaming && !showFull) FILE_SUMMARY_MAX_LINES else null
+        val text = remember(context.tool.input, context.arguments, limit) {
+            textOf(context, maxLines = limit)
+        } ?: return
         FileContentSummary(
             text = text,
-            path = context.arguments.getStringContent("path"),
+            path = pathOf(context),
             loading = context.loading,
+            fullStreaming = isStreaming && showFull,
         )
     }
 
     @Composable
     override fun Preview(context: ToolUIContext, onDismissRequest: () -> Unit) {
-        val text = remember(context) { textOf(context) }
-        if (text == null) {
+        val text = remember(context.tool.input, context.arguments) { textOf(context, maxLines = null) }
+        if (text.isNullOrEmpty()) {
             DefaultToolPreview(context = context)
             return
         }
-        FileContentPreview(path = context.arguments.getStringContent("path"), code = text)
+        FileContentPreview(path = pathOf(context), code = text)
     }
 }
 
-/** 内联摘要: 按扩展名语法高亮展示文件内容首部若干行 */
+/** 内联摘要: 按扩展名语法高亮展示文件内容首部若干行 (流式写入时默认锁定首 N 行避免卡顿) */
 @Composable
-private fun FileContentSummary(text: String, path: String?, loading: Boolean) {
-    val preview = remember(text) {
-        text.lineSequence().take(FILE_SUMMARY_MAX_LINES).joinToString("\n")
+private fun FileContentSummary(
+    text: String,
+    path: String?,
+    loading: Boolean,
+    fullStreaming: Boolean = false,
+) {
+    val preview = remember(text, fullStreaming) {
+        if (fullStreaming) text
+        else text.lineSequence().take(FILE_SUMMARY_MAX_LINES).joinToString("\n")
     }
     Box(
         modifier = Modifier
@@ -251,7 +302,7 @@ private fun FileContentSummary(text: String, path: String?, loading: Boolean) {
             language = languageOf(path),
             fontSize = 11.sp,
             lineHeight = 14.sp,
-            maxLines = FILE_SUMMARY_MAX_LINES,
+            maxLines = if (fullStreaming) Int.MAX_VALUE else FILE_SUMMARY_MAX_LINES,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.fillMaxWidth(),
         )

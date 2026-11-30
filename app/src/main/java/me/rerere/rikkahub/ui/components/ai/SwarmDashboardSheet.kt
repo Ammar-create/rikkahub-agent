@@ -71,6 +71,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -161,7 +162,7 @@ fun SwarmLiveBanner(
                         .padding(start = 10.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    PixelBeeAvatar(role = SwarmRole.COORDINATOR, size = 24.dp)
+                    PixelBeeAvatar(role = SwarmRole.COORDINATOR, size = 26.dp, isActive = state.isLive)
                     Spacer(Modifier.width(8.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Row(
@@ -680,7 +681,7 @@ private fun SwarmMemberCard(
                 .padding(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            PixelBeeAvatar(role = member.role, size = 30.dp)
+            PixelBeeAvatar(role = member.role, size = 30.dp, isActive = member.status == SwarmMemberStatus.ACTIVE)
             Spacer(Modifier.width(10.dp))
             Column(
                 modifier = Modifier.weight(1f),
@@ -1149,46 +1150,58 @@ private fun SwarmGraphTab(
                     }
                 }
 
-                nodes.forEach { member ->
-                    val pos = nodePositions[member.name] ?: return@forEach
-                    val isActive = member.status == SwarmMemberStatus.ACTIVE
-                    val canOpen = member.name != "coordinator" && !member.conversationId.isNullOrBlank()
-                    Surface(
-                        modifier = Modifier
-                            .offset {
-                                IntOffset(
-                                    x = (pos.x - 110f).toInt().coerceIn(4, (boxWidthPx - 140f).toInt().coerceAtLeast(4)),
-                                    y = (pos.y - 36f).toInt().coerceIn(4, (boxHeightPx - 64f).toInt().coerceAtLeast(4)),
-                                )
-                            }
-                            .clip(RoundedCornerShape(999.dp))
-                            .clickable(enabled = canOpen) { onSelectMember(member) },
-                        shape = RoundedCornerShape(999.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                        border = BorderStroke(
-                            width = if (isActive) 1.5.dp else 1.dp,
-                            color = if (isActive) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.outlineVariant,
-                        ),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            Box(
+                Layout(
+                    modifier = Modifier.fillMaxWidth().height(230.dp),
+                    content = {
+                        nodes.forEach { member ->
+                            val isActive = member.status == SwarmMemberStatus.ACTIVE
+                            val canOpen = member.name != "coordinator" && !member.conversationId.isNullOrBlank()
+                            Surface(
                                 modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(if (isActive) activeDotColor else nodeStroke),
-                            )
-                            Text(
-                                text = "@${member.name}",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable(enabled = canOpen) { onSelectMember(member) },
+                                shape = RoundedCornerShape(999.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                border = BorderStroke(
+                                    width = if (isActive) 1.5.dp else 1.dp,
+                                    color = if (isActive) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.outlineVariant,
+                                ),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(if (isActive) activeDotColor else nodeStroke),
+                                    )
+                                    Text(
+                                        text = "@${member.name}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    },
+                ) { measurables, constraints ->
+                    val loose = constraints.copy(minWidth = 0, minHeight = 0)
+                    val placeables = measurables.map { it.measure(loose) }
+                    layout(constraints.maxWidth, constraints.maxHeight) {
+                        placeables.forEachIndexed { idx, placeable ->
+                            val member = nodes.getOrNull(idx) ?: return@forEachIndexed
+                            val pos = nodePositions[member.name] ?: return@forEachIndexed
+                            val maxX = (constraints.maxWidth - placeable.width - 6).coerceAtLeast(6)
+                            val maxY = (constraints.maxHeight - placeable.height - 6).coerceAtLeast(6)
+                            val x = (pos.x - placeable.width / 2f).toInt().coerceIn(6, maxX)
+                            val y = (pos.y - placeable.height / 2f).toInt().coerceIn(6, maxY)
+                            placeable.placeRelative(x, y)
                         }
                     }
                 }

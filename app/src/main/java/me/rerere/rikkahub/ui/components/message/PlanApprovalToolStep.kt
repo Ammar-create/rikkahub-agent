@@ -73,6 +73,7 @@ import me.rerere.hugeicons.stroke.ArrowUp01
 import me.rerere.hugeicons.stroke.CheckmarkCircle02
 import me.rerere.hugeicons.stroke.FileEdit
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.ui.components.message.tools.extractStreamingJsonString
 import me.rerere.rikkahub.ui.components.richtext.MarkdownBlock
 import me.rerere.rikkahub.ui.components.ui.ChainOfThoughtScope
 import me.rerere.rikkahub.ui.components.ui.DotLoading
@@ -126,10 +127,14 @@ internal fun ChainOfThoughtScope.PlanApprovalToolStep(
                 steps = obj["steps"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull } ?: emptyList(),
             )
         }.getOrElse {
+            val streamTitle = extractStreamingJsonString(tool.input, "title", maxLines = 1)
+                ?.takeIf { it.isNotBlank() } ?: "Implementation Plan"
+            val streamSummary = extractStreamingJsonString(tool.input, "summary", maxLines = 6).orEmpty()
+            val streamMd = extractStreamingJsonString(tool.input, "plan_markdown", maxLines = 10).orEmpty()
             ParsedPlanPayload(
-                title = "Implementation Plan",
-                summary = "",
-                planMarkdown = tool.input,
+                title = streamTitle,
+                summary = streamSummary,
+                planMarkdown = streamMd,
                 steps = emptyList(),
             )
         }

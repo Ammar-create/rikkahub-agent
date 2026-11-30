@@ -60,11 +60,35 @@ class SwarmCoordinator(
         org.koin.java.KoinJavaComponent.getKoin().get<SubAgentEngine>()
     }
 
+    private fun resolveSwarmKey(map: Map<Uuid, SwarmSessionState>, conversationId: Uuid): Uuid? {
+        if (conversationId in map) return conversationId
+        val target = conversationId.toString()
+        return map.entries.firstOrNull { (_, session) ->
+            session.members.any { it.conversationId == target }
+        }?.key
+    }
+
     fun observeSwarm(conversationId: Uuid): Flow<SwarmSessionState?> =
-        sessions.map { it[conversationId] }.distinctUntilChanged()
+        sessions.map { map ->
+            resolveSwarmKey(map, conversationId)?.let { map[it] }
+        }.distinctUntilChanged()
 
     fun currentSwarm(conversationId: Uuid): SwarmSessionState? =
-        sessions.value[conversationId]
+        resolveSwarmKey(sessions.value, conversationId)?.let { sessions.value[it] }
+
+    fun dismissBanner(conversationId: Uuid) {
+        sessions.update { map ->
+            val key = resolveSwarmKey(map, conversationId) ?: return@update map
+            val current = map[key] ?: return@update map
+            map + (key to current.copy(bannerDismissed = true))
+        }
+    }
+
+    fun clearSwarm(conversationId: Uuid) {
+        val key = resolveSwarmKey(sessions.value, conversationId) ?: conversationId
+        stopSwarm(key)
+        sessions.update { it - key }
+    }
 
     fun registerParentAssistant(conversationId: Uuid, assistantId: String) {
         parentAssistants[conversationId] = assistantId

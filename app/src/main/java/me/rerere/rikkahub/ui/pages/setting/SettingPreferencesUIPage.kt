@@ -258,6 +258,30 @@ fun SettingPreferencesUIPage(vm: SettingVM = koinViewModel()) {
                         },
                     )
                     item(
+                        headlineContent = { Text(stringResource(R.string.setting_display_page_full_streaming_code_title)) },
+                        supportingContent = { Text(stringResource(R.string.setting_display_page_full_streaming_code_desc)) },
+                        trailingContent = {
+                            Switch(
+                                checked = displaySetting.showFullStreamingToolCode,
+                                onCheckedChange = {
+                                    updateDisplaySetting(displaySetting.copy(showFullStreamingToolCode = it))
+                                }
+                            )
+                        },
+                    )
+                    item(
+                        headlineContent = { Text(stringResource(R.string.setting_display_page_lightweight_reasoning_title)) },
+                        supportingContent = { Text(stringResource(R.string.setting_display_page_lightweight_reasoning_desc)) },
+                        trailingContent = {
+                            Switch(
+                                checked = displaySetting.lightweightStreamingReasoning,
+                                onCheckedChange = {
+                                    updateDisplaySetting(displaySetting.copy(lightweightStreamingReasoning = it))
+                                }
+                            )
+                        },
+                    )
+                    item(
                         headlineContent = { Text(stringResource(R.string.setting_display_page_enable_latex_rendering_title)) },
                         supportingContent = { Text(stringResource(R.string.setting_display_page_enable_latex_rendering_desc)) },
                         trailingContent = {

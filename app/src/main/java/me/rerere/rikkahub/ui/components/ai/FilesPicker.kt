@@ -159,7 +159,7 @@ internal fun FilesPicker(
                 onUpdateConversation = onUpdateConversation,
                 onNavigateToDetail = { id ->
                     onDismiss()
-                    navController.navigate(Screen.WorkspaceDetail(id))
+                    navController.navigate(Screen.WorkspaceDetail(id, initialTab = 1))
                 },
                 onNavigateToTerminal = { id ->
                     onDismiss()
@@ -355,8 +355,8 @@ private fun WorkspacePickerListItem(
                 if (boundWorkspace != null) {
                     IconButton(onClick = { onNavigateToDetail(boundWorkspace.id) }) {
                         Icon(
-                            imageVector = HugeIcons.Settings02,
-                            contentDescription = stringResource(R.string.workspace_detail),
+                            imageVector = HugeIcons.Folder01,
+                            contentDescription = stringResource(R.string.workspace_files_tab),
                         )
                     }
                     if (boundWorkspace.shellStatus != WorkspaceShellStatus.DISABLED.name) {

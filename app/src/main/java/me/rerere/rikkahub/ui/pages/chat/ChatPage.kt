@@ -374,10 +374,7 @@ private fun ChatPageContent(
                 var showArtifactsSheet by remember { mutableStateOf(false) }
                 var artifactsInitialFilter by remember { mutableStateOf<ArtifactKind?>(null) }
                 var artifactsInitialItem by remember { mutableStateOf<ConversationArtifact?>(null) }
-                var hideSwarmBanner by remember { mutableStateOf(false) }
-                LaunchedEffect(swarmState?.id) {
-                    if (swarmState != null) hideSwarmBanner = false
-                }
+                val showSwarmBannerState = swarmState?.takeIf { !it.bannerDismissed }
                 val pendingWorkspaceMention by PendingChatMentionBus.pendingMention.collectAsStateWithLifecycle()
                 LaunchedEffect(pendingWorkspaceMention) {
                     val mention = PendingChatMentionBus.consume()
@@ -462,10 +459,10 @@ private fun ChatPageContent(
 
                 Column(modifier = Modifier.fillMaxWidth()) {
                     SwarmLiveBanner(
-                        state = if (hideSwarmBanner) null else swarmState,
+                        state = showSwarmBannerState,
                         onOpenBoard = { showSwarmDashboard = true },
                         onStopSwarm = { vm.stopSwarm() },
-                        onHideBanner = { hideSwarmBanner = true },
+                        onHideBanner = { vm.dismissSwarmBanner() },
                     )
                     ActiveGoalBanner(
                         state = goalState,
@@ -1005,6 +1002,7 @@ private fun ChatPageContent(
 
         ChatInspectorDrawerOverlay(
             visible = showInspectorPanel,
+            currentConversationId = conversation.id.toString(),
             workspaceId = assistant.workspaceId?.toString(),
             messages = conversation.currentMessages,
             artifacts = artifacts,
@@ -1016,6 +1014,7 @@ private fun ChatPageContent(
             onClearLoop = { vm.clearLoop() },
             onOpenSwarmBoard = { showSwarmDashboard = true },
             onStopSwarm = { vm.stopSwarm() },
+            onClearSwarm = { vm.clearSwarm() },
             onOpenWorkerChat = { workerConvId ->
                 navController.navigate(Screen.Chat(id = workerConvId))
             },

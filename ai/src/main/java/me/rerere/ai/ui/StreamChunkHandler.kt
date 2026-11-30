@@ -78,20 +78,38 @@ class StreamChunkHandler(private val model: Model? = null) {
         return targetMessages.dropLast(1) + updatedMessage
     }
 
+    private fun List<UIMessagePart>.sealOpenReasonings(): List<UIMessagePart> {
+        if (reasoningPartIndexes.isEmpty() && none { it is UIMessagePart.Reasoning && it.finishedAt == null }) {
+            return this
+        }
+        reasoningPartIndexes.clear()
+        val now = Clock.System.now()
+        return map { part ->
+            if (part is UIMessagePart.Reasoning && part.finishedAt == null) {
+                part.copy(finishedAt = now)
+            } else part
+        }
+    }
+
     private fun append(message: UIMessage, chunk: StreamChunk): UIMessage = with(message) {
         when (chunk) {
             is StreamChunk.TextStart -> {
-                if (chunk.id in textPartIndexes) this
-                else copy(parts = parts + UIMessagePart.Text("", chunk.metadata)).also {
-                    textPartIndexes[chunk.id] = parts.size
+                val baseParts = parts.sealOpenReasonings()
+                if (chunk.id in textPartIndexes) {
+                    if (baseParts === parts) this else copy(parts = baseParts)
+                } else {
+                    copy(parts = baseParts + UIMessagePart.Text("", chunk.metadata)).also {
+                        textPartIndexes[chunk.id] = baseParts.size
+                    }
                 }
             }
             is StreamChunk.TextDelta -> {
+                val baseParts = parts.sealOpenReasonings()
                 val index = textPartIndexes[chunk.id]
                 // 容忍 Provider 未发送 Start：首次收到 Delta 时直接创建对应 part。
-                if (index == null || parts.getOrNull(index) !is UIMessagePart.Text) {
-                    copy(parts = parts + UIMessagePart.Text(chunk.text, chunk.metadata)).also {
-                        textPartIndexes[chunk.id] = parts.size
+                if (index == null || baseParts.getOrNull(index) !is UIMessagePart.Text) {
+                    copy(parts = baseParts + UIMessagePart.Text(chunk.text, chunk.metadata)).also {
+                        textPartIndexes[chunk.id] = baseParts.size
                     }
                 } else {
                     copy(parts = parts.toMutableList().apply {
@@ -153,16 +171,20 @@ class StreamChunkHandler(private val model: Model? = null) {
             }
 
             is StreamChunk.ToolCallStart -> {
-                if (parts.any { it is UIMessagePart.Tool && it.toolCallId == chunk.id }) this
-                else copy(parts = parts + UIMessagePart.Tool(
-                    toolCallId = chunk.id,
-                    toolName = chunk.toolName,
-                    input = "",
-                    metadata = chunk.metadata,
-                ))
+                val baseParts = parts.sealOpenReasonings()
+                if (baseParts.any { it is UIMessagePart.Tool && it.toolCallId == chunk.id }) {
+                    if (baseParts === parts) this else copy(parts = baseParts)
+                } else {
+                    copy(parts = baseParts + UIMessagePart.Tool(
+                        toolCallId = chunk.id,
+                        toolName = chunk.toolName,
+                        input = "",
+                        metadata = chunk.metadata,
+                    ))
+                }
             }
 
-            is StreamChunk.ToolCallDelta -> copy(parts = parts.map { part ->
+            is StreamChunk.ToolCallDelta -> copy(parts = parts.sealOpenReasonings().map { part ->
                 // 工具调用可以并行生成，通过 toolCallId 而不是 part 位置识别目标。
                 if (part is UIMessagePart.Tool && part.toolCallId == chunk.id) {
                     part.copy(

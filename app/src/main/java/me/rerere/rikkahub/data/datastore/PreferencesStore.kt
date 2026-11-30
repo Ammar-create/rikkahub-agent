@@ -980,6 +980,8 @@ data class DisplaySetting(
     val showThinkingContent: Boolean = true,
     val autoCloseThinking: Boolean = true,
     val autoCollapseCompletedCards: Boolean = true,
+    val showFullStreamingToolCode: Boolean = false,
+    val lightweightStreamingReasoning: Boolean = false,
     val updateCheckDisabledUntilEpochMillis: Long = 0L,
     val showMessageJumper: Boolean = true,
     val messageJumperOnLeft: Boolean = false,

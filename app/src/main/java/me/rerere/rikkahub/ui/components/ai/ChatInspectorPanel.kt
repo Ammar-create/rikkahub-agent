@@ -1,5 +1,10 @@
 package me.rerere.rikkahub.ui.components.ai
 
+import android.content.Intent
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.FileProvider
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
@@ -31,6 +36,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -56,7 +62,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -84,9 +92,11 @@ import me.rerere.hugeicons.stroke.Code
 import me.rerere.hugeicons.stroke.Copy01
 import me.rerere.hugeicons.stroke.File02
 import me.rerere.hugeicons.stroke.FileEdit
+import me.rerere.hugeicons.stroke.FileImport
 import me.rerere.hugeicons.stroke.FileScript
 import me.rerere.hugeicons.stroke.Folder01
 import me.rerere.hugeicons.stroke.MessageAdd01
+import me.rerere.hugeicons.stroke.Share08
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.actions.ActiveGoalState
 import me.rerere.rikkahub.data.actions.ActiveLoopState
@@ -98,6 +108,7 @@ import me.rerere.rikkahub.swarm.SwarmRole
 import me.rerere.rikkahub.swarm.SwarmSessionState
 import me.rerere.rikkahub.ui.components.richtext.MarkdownBlock
 import me.rerere.rikkahub.ui.pages.extensions.workspace.WorkspaceWebPreview
+import me.rerere.rikkahub.ui.pages.extensions.workspace.splitMarkdownIntoLazyChunks
 import me.rerere.rikkahub.ui.theme.JetbrainsMono
 import me.rerere.rikkahub.utils.formatNumber
 import me.rerere.rikkahub.utils.writeClipboardText
@@ -217,6 +228,7 @@ private fun extractChatFileOutputs(messages: List<UIMessage>): List<ChatFileOutp
 @Composable
 fun ChatInspectorDrawerOverlay(
     visible: Boolean,
+    currentConversationId: String,
     workspaceId: String?,
     messages: List<UIMessage>,
     artifacts: List<ConversationArtifact>,
@@ -228,13 +240,28 @@ fun ChatInspectorDrawerOverlay(
     onClearLoop: () -> Unit,
     onOpenSwarmBoard: () -> Unit,
     onStopSwarm: () -> Unit,
+    onClearSwarm: () -> Unit = {},
     onOpenWorkerChat: (String) -> Unit,
     onMentionPathInChat: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val fileOutputs = remember(messages) { extractChatFileOutputs(messages) }
     var selectedTab by remember { mutableIntStateOf(0) }
     var readerItem by remember { mutableStateOf<InspectorReaderItem?>(null) }
+
+    // Intercept system back / edge swipe: reader -> list -> close panel (never exit app)
+    BackHandler(enabled = visible) {
+        if (readerItem != null) {
+            readerItem = null
+        } else {
+            onDismiss()
+        }
+    }
+
+    // Key file extraction on tool-call count so streaming thinking tokens don't re-scan messages
+    val toolPartCount = messages.sumOf { msg -> msg.parts.count { it is UIMessagePart.Tool } }
+    val fileOutputs = remember(visible, toolPartCount) {
+        if (!visible) emptyList() else extractChatFileOutputs(messages)
+    }
 
     AnimatedVisibility(
         visible = visible,
@@ -374,12 +401,14 @@ fun ChatInspectorDrawerOverlay(
                                         onOpenFile = { readerItem = InspectorReaderItem.WorkspaceFileItem(it) },
                                     )
                                     1 -> InspectorSwarmTab(
+                                        currentConversationId = currentConversationId,
                                         swarmState = swarmState,
                                         onOpenSwarmBoard = {
                                             onDismiss()
                                             onOpenSwarmBoard()
                                         },
                                         onStopSwarm = onStopSwarm,
+                                        onClearSwarm = onClearSwarm,
                                         onOpenWorkerChat = { convId ->
                                             onDismiss()
                                             onOpenWorkerChat(convId)
@@ -665,6 +694,7 @@ private fun InspectorFullScreenReader(
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val workspaceRepo: WorkspaceRepository = koinInject()
 
     when (item) {
@@ -704,24 +734,37 @@ private fun InspectorFullScreenReader(
                     }
                 }
                 HorizontalDivider()
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(16.dp),
-                ) {
-                    if (showRaw) {
+                if (showRaw) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(16.dp),
+                    ) {
                         Text(
                             text = item.artifact.contentMarkdown,
                             fontFamily = JetbrainsMono,
                             fontSize = 12.sp,
                             lineHeight = 18.sp,
                         )
-                    } else {
-                        MarkdownBlock(
-                            content = item.artifact.contentMarkdown,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                    }
+                } else {
+                    val chunks = remember(item.artifact.contentMarkdown) {
+                        splitMarkdownIntoLazyChunks(item.artifact.contentMarkdown)
+                    }
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                    ) {
+                        itemsIndexed(chunks, key = { idx, _ -> idx }) { _, chunk ->
+                            MarkdownBlock(
+                                content = chunk,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 8.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -737,6 +780,20 @@ private fun InspectorFullScreenReader(
             var content by remember(file.path) { mutableStateOf("") }
             var error by remember(file.path) { mutableStateOf<String?>(null) }
             var rootDir by remember(workspaceId) { mutableStateOf<File?>(null) }
+            val exportLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.CreateDocument("*/*"),
+            ) { uri ->
+                val wsId = workspaceId ?: return@rememberLauncherForActivityResult
+                if (uri == null) return@rememberLauncherForActivityResult
+                val out = context.contentResolver.openOutputStream(uri) ?: return@rememberLauncherForActivityResult
+                scope.launch {
+                    runCatching {
+                        out.use { stream ->
+                            workspaceRepo.exportFile(wsId, WorkspaceStorageArea.FILES, file.path, stream)
+                        }
+                    }
+                }
+            }
 
             LaunchedEffect(workspaceId, file.path) {
                 loading = true
@@ -799,6 +856,42 @@ private fun InspectorFullScreenReader(
                             modifier = Modifier.size(18.dp),
                         )
                     }
+                    IconButton(onClick = { exportLauncher.launch(file.fileName) }) {
+                        Icon(
+                            HugeIcons.FileImport,
+                            contentDescription = stringResource(R.string.common_export),
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    IconButton(onClick = {
+                        val wsId = workspaceId ?: return@IconButton
+                        scope.launch {
+                            runCatching {
+                                val dir = File(context.cacheDir, "workspace_share").apply { mkdirs() }
+                                val shared = File(dir, file.fileName)
+                                shared.outputStream().use { out ->
+                                    workspaceRepo.exportFile(wsId, WorkspaceStorageArea.FILES, file.path, out)
+                                }
+                                val uri = FileProvider.getUriForFile(
+                                    context,
+                                    "${context.packageName}.fileprovider",
+                                    shared,
+                                )
+                                val intent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "application/octet-stream"
+                                    putExtra(Intent.EXTRA_STREAM, uri)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                context.startActivity(Intent.createChooser(intent, null))
+                            }
+                        }
+                    }) {
+                        Icon(
+                            HugeIcons.Share08,
+                            contentDescription = stringResource(R.string.common_share),
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                     IconButton(onClick = { context.writeClipboardText(content) }) {
                         Icon(HugeIcons.Copy01, contentDescription = null, modifier = Modifier.size(18.dp))
                     }
@@ -818,13 +911,22 @@ private fun InspectorFullScreenReader(
                         isSvg = ext == "svg",
                         modifier = Modifier.fillMaxSize(),
                     )
-                    showPreview && isMd -> Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
-                            .padding(16.dp),
-                    ) {
-                        MarkdownBlock(content = content, modifier = Modifier.fillMaxWidth())
+                    showPreview && isMd -> {
+                        val mdChunks = remember(content) { splitMarkdownIntoLazyChunks(content) }
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                        ) {
+                            itemsIndexed(mdChunks, key = { idx, _ -> idx }) { _, chunk ->
+                                MarkdownBlock(
+                                    content = chunk,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(bottom = 8.dp),
+                                )
+                            }
+                        }
                     }
                     else -> Column(
                         modifier = Modifier
@@ -847,9 +949,11 @@ private fun InspectorFullScreenReader(
 
 @Composable
 private fun InspectorSwarmTab(
+    currentConversationId: String,
     swarmState: SwarmSessionState?,
     onOpenSwarmBoard: () -> Unit,
     onStopSwarm: () -> Unit,
+    onClearSwarm: () -> Unit,
     onOpenWorkerChat: (String) -> Unit,
 ) {
     if (swarmState == null) {
@@ -915,7 +1019,58 @@ private fun InspectorSwarmTab(
                                     color = MaterialTheme.colorScheme.error,
                                 )
                             }
+                        } else {
+                            TextButton(onClick = onClearSwarm) {
+                                Text(
+                                    text = stringResource(R.string.swarm_clear_from_panel),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
+                    }
+                }
+            }
+        }
+
+        val coordinatorId = swarmState.conversationId.toString()
+        val isViewingWorker = currentConversationId != coordinatorId
+        if (isViewingWorker) {
+            item("back_to_coordinator") {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onOpenWorkerChat(coordinatorId) },
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        PixelBeeAvatar(role = SwarmRole.COORDINATOR, size = 28.dp, isActive = swarmState.isLive)
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.swarm_return_to_main_agent),
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                            Text(
+                                text = "@coordinator",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
+                            )
+                        }
+                        Icon(
+                            imageVector = HugeIcons.ArrowRight01,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
                     }
                 }
             }
@@ -924,16 +1079,25 @@ private fun InspectorSwarmTab(
         val workers = swarmState.members.filter { it.name != "coordinator" }
         items(workers, key = { it.name }) { member ->
             val convId = member.conversationId
+            val isCurrentHere = !convId.isNullOrBlank() && convId == currentConversationId
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
-                    .clickable(enabled = !convId.isNullOrBlank()) {
+                    .clickable(enabled = !convId.isNullOrBlank() && !isCurrentHere) {
                         if (!convId.isNullOrBlank()) onOpenWorkerChat(convId)
                     },
                 shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+                color = if (isCurrentHere) {
+                    MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+                },
+                border = BorderStroke(
+                    1.dp,
+                    if (isCurrentHere) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+                    else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                ),
             ) {
                 Row(
                     modifier = Modifier
